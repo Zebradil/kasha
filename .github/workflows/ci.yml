@@ -1,10 +1,24 @@
 name: CI
 
-# Not a call to zebradil/nix-ci's reusable ci.yaml: nix-ci's build action
-# publishes the kasha manifest with the emit-manifest release it pins, while
-# kasha's CI must exercise emit-manifest from the commit under test. So this
-# calls nix-ci's actions directly, turns their manifest off, and chains the
-# local emit-manifest action after the build.
+# cargo fmt/clippy, cargo test (in the package's checkPhase), actionlint and the push -> serve ->
+# substitute NixOS VM test are all checks. checks.<system>.build is packages.<system>.kasha-bin, so
+# building each system's check set publishes the consumable binary as a side effect of testing it.
+# Every system a consumer might run emit-manifest on needs that published build, or the action falls
+# back to compiling kasha on every consumer run.
+#
+# The manifests come from ./.github/actions/emit-manifest at the commit under test rather than the
+# release nix-ci pins (`kasha-manifest-source: workspace`): this is kasha testing its own action,
+# and pinning a tag here would make every merge depend on a release that does not exist yet. A
+# release commit also files its manifest under the release tag, whose retention group is never
+# superseded, so consumers pinning `emit-manifest@<sha> # v1.2.3` keep hitting the cache.
+#
+# Hosted legs publish from main and same-repo pull requests: kasha's `src` is a fileset of
+# Cargo.toml, Cargo.lock and src/, so a pull request's build paths are bit-identical to the ones
+# main needs afterwards. Fork pull requests get no secrets and build without publishing.
+# x86_64-linux builds on the homelab runner pod in daddy's store, except for fork pull requests; it
+# publishes to the kasha box from main only.
+#
+# The required status check is `ci / result`.
 
 on:
   push:
@@ -14,194 +28,26 @@ on:
 permissions:
   contents: read
 
-env:
-  # Push from same-repo branches as well as main, so a PR's build is not thrown away and paid for
-  # again on merge. That is worth more here than the usual "publish from main only" because kasha's
-  # `src` is a fileset of Cargo.toml, Cargo.lock and src/ — the derivation depends on file contents,
-  # not on the commit — so a PR build's paths are bit-identical to the ones main needs afterwards.
-  #
-  # Fork pull requests are excluded: they cannot read `secrets` at all, so they would fail at the
-  # push rather than skip it. Same-repo branches can push signed paths, which is a real trust
-  # boundary — a branch can only ever add new input-addressed paths, never replace an existing
-  # one's content, but a PR editing this workflow runs the edited version and could exfiltrate the
-  # signing key. That is the same trust boundary as merge access, and it is the reason this is not
-  # simply `true`.
-  #
-  # `github.event.pull_request` is null outside pull_request events, so the comparison alone would
-  # evaluate false on push and silently stop main from publishing. Hence the event check first.
-  PUSH_TO_CACHE: >-
-    ${{ github.event_name != 'pull_request'
-        || github.event.pull_request.head.repo.full_name == github.repository }}
-
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: zebradil/nix-ci/.github/actions/setup-nix@1160bd67730360f387ad5c4799137cd834cb92cd # v3.2.1
-        with:
-          # kasha's own remote cache, read side. Plain public S3 reads, so
-          # this works for fork pull requests too — `vars` are exposed to
-          # them, unlike `secrets`.
-          extra-substituters: ${{ vars.KASHA_CACHE_URL }}
-          extra-trusted-public-keys: ${{ vars.KASHA_CI_PUBLIC_KEY }}
-
-      # cargo fmt/clippy live as checks.x86_64-linux.{fmt,clippy}, cargo test
-      # runs in the package's checkPhase (checks.x86_64-linux.build), and
-      # actionlint plus the push -> serve -> substitute NixOS VM integration
-      # test are their own checks; --no-build here only proves the flake
-      # still evaluates before the build job below spends minutes on all of
-      # them.
-      - run: nix flake check --no-build
-
-  # One job per system kasha publishes a binary for. The emit-manifest action
-  # resolves `packages.<system>.kasha-bin` on its caller's runner, so every
-  # system a consumer might run that action on needs a published build here —
-  # otherwise the action falls back to compiling kasha, and a second rustc
-  # closure with it, on every consumer run.
-  build:
-    needs: check
-    strategy:
-      # A Darwin runner queueing or failing must not cancel the Linux publish,
-      # and vice versa: each leg feeds a different system's consumers.
-      fail-fast: false
-      matrix:
-        include:
-          # Homelab runner pod: builds on daddy's remote store (nix-ci reads the pod's
-          # NIX_CI_STORE) and pushes to the kasha box on the LAN, which mirrors up to R2.
-          # Fork pull requests stay on a hosted runner. That is routing, not a boundary: a fork
-          # can edit this file, so the real gate is the repository's approval requirement for
-          # all outside contributors' workflow runs.
-          - system: x86_64-linux
-            runner: >-
-              ${{ github.event.pull_request.head.repo.full_name != github.repository
-                  && github.event_name == 'pull_request' && 'ubuntu-latest' || 'homelab' }}
-            box: true
-          - system: aarch64-linux
-            runner: ubuntu-24.04-arm
-          - system: aarch64-darwin
-            runner: macos-26
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The parent commit, for the release check below.
-          fetch-depth: 2
-      # Where this leg publishes, or nothing. Homelab jobs push to the box from `push` events
-      # only: unlike the hosted legs, a same-repo PR on homelab publishes nothing, which keeps
-      # the box's write token out of PR jobs.
-      - name: Pick cache
-        id: cache
-        env:
-          BOX: ${{ matrix.box || '' }}
-          EVENT: ${{ github.event_name }}
-          BOX_URL: ${{ vars.KASHA_BOX_URL }}
-          S3_URL: ${{ vars.CACHE_S3_URL }}
-        run: |
-          if [[ -n "$BOX" ]]; then
-            if [[ "$EVENT" == push ]]; then
-              echo "url=$BOX_URL" >> "$GITHUB_OUTPUT"
-            fi
-          elif [[ "$PUSH_TO_CACHE" == true ]]; then
-            echo "url=$S3_URL" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: zebradil/nix-ci/.github/actions/setup-nix@1160bd67730360f387ad5c4799137cd834cb92cd # v3.2.1
-        with:
-          extra-substituters: ${{ vars.KASHA_CACHE_URL }}
-          extra-trusted-public-keys: ${{ vars.KASHA_CI_PUBLIC_KEY }}
-          signing-key: ${{ steps.cache.outputs.url && secrets.KASHA_CI_SIGNING_KEY || '' }}
-
-      - id: build
-        uses: zebradil/nix-ci/.github/actions/build@1160bd67730360f387ad5c4799137cd834cb92cd # v3.2.1
-        with:
-          # checks.<system>.build is packages.<system>.kasha-bin, so building the
-          # check set publishes the consumable binary as a side effect of testing
-          # it — no separate push step, and no way for the tested artefact and the
-          # served one to drift apart.
-          attr: checks.${{ matrix.system }}
-          cache-s3-url: ${{ steps.cache.outputs.url }}
-          cache-token: ${{ steps.cache.outputs.url && matrix.box && secrets.KASHA_BOX_TOKEN || '' }}
-          aws-access-key-id: ${{ secrets.KASHA_CI_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.KASHA_CI_SECRET_ACCESS_KEY }}
-          # The manifest is published below with emit-manifest from the commit
-          # under test, not the release nix-ci pins.
-          kasha-manifest: false
-
-      - name: Check for pushed paths
-        id: pushed
-        # always(): a partially failed build still pushed what it finished, and those paths need a
-        # manifest or the nightly sweep takes them past the 24h grace. The output is empty when
-        # nothing was published at all — a fork pull request, where the push step never runs — and
-        # names an empty file when every attr failed to build. `kasha emit` rejects an empty
-        # closure, so gate on file size rather than let the emit below fail for a case that is not
-        # an error.
-        if: ${{ always() && steps.build.outputs.paths-file != '' }}
-        env:
-          PATHS_FILE: ${{ steps.build.outputs.paths-file }}
-        run: |
-          if [[ -s "$PATHS_FILE" ]]; then
-            echo "any=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      # A local relative path, not zebradil/kasha/.github/actions/emit-manifest@<version>:
-      # this is kasha testing its own manifest action against the commit under
-      # test, and pinning a tag here would make every merge to main depend on
-      # a release that doesn't exist at merge time.
-      #
-      # A NAR sitting in the cache with no manifest is invisible to a box's
-      # mirror-down and never marked live by GC, so this is what actually
-      # makes the push above count. Best-effort like the push itself: a
-      # broken cache must slow CI down, never fail it.
-      - name: Publish kasha manifest
-        if: ${{ always() && steps.pushed.outputs.any == 'true' }}
-        continue-on-error: true
-        uses: ./.github/actions/emit-manifest
-        with:
-          flake: kasha
-          paths-file: ${{ steps.build.outputs.paths-file }}
-          # System-qualified: the default gen id is `<branch>-<sha>-<attr>`, so a
-          # bare `checks` would give both matrix legs the same id and let whichever
-          # finishes last overwrite the other's manifest.
-          attr: checks.${{ matrix.system }}
-          s3-url: ${{ steps.cache.outputs.url }}
-          kasha-token: ${{ matrix.box && secrets.KASHA_BOX_TOKEN || '' }}
-          # The box already holds the kasha-bin this run pushed; the public cache has it only
-          # after mirror-up, which waits for this very manifest.
-          extra-substituters: ${{ vars.KASHA_CACHE_URL }} ${{ matrix.box && vars.KASHA_BOX_URL || '' }}
-          aws-access-key-id: ${{ secrets.KASHA_CI_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.KASHA_CI_SECRET_ACCESS_KEY }}
-
-      # kasha's retention groups by (flake, branch, attr) and always keeps the newest generation of
-      # every group, so a generation filed under a release tag — the only member of its group,
-      # forever — is never swept, while `main` generations fall out after five newer ones. That is
-      # what keeps a consumer's pinned `emit-manifest@<sha> # v1.2.3` hitting the cache instead of
-      # decaying into a full rebuild a month later.
-      #
-      # release-please tags a release exactly when its merged release PR bumps
-      # .release-please-manifest.json, so the tag is read from that file rather than waited for:
-      # release-please.yml pushes it concurrently with this run.
-      - name: Detect release commit
-        id: release
-        if: ${{ always() && steps.pushed.outputs.any == 'true' && github.event_name == 'push' }}
-        run: |
-          if ! git diff --quiet HEAD^ HEAD -- .release-please-manifest.json; then
-            echo "tag=v$(jq -r '."."' .release-please-manifest.json)" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Publish kasha manifest for the release tag
-        if: ${{ always() && steps.release.outputs.tag != '' }}
-        continue-on-error: true
-        uses: ./.github/actions/emit-manifest
-        with:
-          flake: kasha
-          paths-file: ${{ steps.build.outputs.paths-file }}
-          attr: checks.${{ matrix.system }}
-          branch: ${{ steps.release.outputs.tag }}
-          s3-url: ${{ steps.cache.outputs.url }}
-          kasha-token: ${{ matrix.box && secrets.KASHA_BOX_TOKEN || '' }}
-          # The box already holds the kasha-bin this run pushed; the public cache has it only
-          # after mirror-up, which waits for this very manifest.
-          extra-substituters: ${{ vars.KASHA_CACHE_URL }} ${{ matrix.box && vars.KASHA_BOX_URL || '' }}
-          aws-access-key-id: ${{ secrets.KASHA_CI_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.KASHA_CI_SECRET_ACCESS_KEY }}
+  ci:
+    uses: zebradil/nix-ci/.github/workflows/ci.yaml@v4.0.0
+    with:
+      discovery-types: checks
+      runner-mapping: |
+        x86_64-linux:ubuntu-latest
+        aarch64-linux:ubuntu-24.04-arm
+        aarch64-darwin:macos-26
+      self-hosted-runner-mapping: |
+        x86_64-linux:homelab
+      box-url: ${{ vars.KASHA_BOX_URL }}
+      # kasha's own remote cache, read side. Public S3 reads, so fork pull requests can use it too.
+      cache-url: ${{ vars.KASHA_CACHE_URL }}
+      cache-public-key: ${{ vars.KASHA_CI_PUBLIC_KEY }}
+      kasha-manifest-source: workspace
+      release-manifest: true
+    secrets:
+      cache-signing-key: ${{ secrets.KASHA_CI_SIGNING_KEY }}
+      cache-s3-url: ${{ vars.CACHE_S3_URL }}
+      aws-access-key-id: ${{ secrets.KASHA_CI_ACCESS_KEY_ID }}
+      aws-secret-access-key: ${{ secrets.KASHA_CI_SECRET_ACCESS_KEY }}
+      box-token: ${{ secrets.KASHA_BOX_TOKEN }}

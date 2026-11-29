@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   ci:
-    uses: zebradil/nix-ci/.github/workflows/ci.yaml@92500196ead11b8ec9c18734fd1a52d79ce90311 # v4.0.0
+    uses: zebradil/nix-ci/.github/workflows/ci.yaml@901faf9210bafe6496d4bb3b292b143c83d34f29 # v4.1.0
     with:
       discovery-types: checks
       runner-mapping: |
@@ -39,6 +39,7 @@ jobs:
         aarch64-darwin:macos-26
       self-hosted-runner-mapping: |
         x86_64-linux:homelab
+      self-hosted-check-runner: homelab
       box-url: ${{ vars.KASHA_BOX_URL }}
       # kasha's own remote cache, read side. Public S3 reads, so fork pull requests can use it too.
       cache-url: ${{ vars.KASHA_CACHE_URL }}

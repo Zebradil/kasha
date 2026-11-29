@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   ci:
-    uses: zebradil/nix-ci/.github/workflows/ci.yaml@v4.0.0
+    uses: zebradil/nix-ci/.github/workflows/ci.yaml@92500196ead11b8ec9c18734fd1a52d79ce90311 # v4.0.0
     with:
       discovery-types: checks
       runner-mapping: |

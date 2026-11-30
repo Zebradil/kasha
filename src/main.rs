@@ -1,4 +1,5 @@
 mod gc;
+mod gcp;
 mod manifest;
 mod mirror;
 mod narinfo;
@@ -322,7 +323,7 @@ fn main() -> Result<()> {
             let pull = if pull_through {
                 let remote = s3
                     .as_ref()
-                    .map(|s3| Box::new(s3.presigner()) as pull::UrlFn);
+                    .map(|s3| Box::new(s3.requester()) as pull::UrlFn);
                 let cfg = pull::Config {
                     negative_ttl: Duration::from_secs(pull_through_negative_ttl_secs),
                     workers: pull_through_workers as usize,

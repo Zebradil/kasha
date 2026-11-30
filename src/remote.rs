@@ -1,12 +1,14 @@
 //! Remote cache access. `Remote` is the seam the mirror/GC logic is tested
-//! through; `S3Remote` is the real implementation (R2 or any S3 endpoint),
-//! speaking presigned requests via ureq — no AWS SDK.
+//! through; `S3Remote` is the real implementation (R2, GCS or any S3
+//! endpoint) over ureq, with no SDK for the transport. Requests are SigV4
+//! presigned, or carry an OAuth bearer token with `auth=gcp` (ADR-0017).
 
 use anyhow::{Context, Result, bail};
 use rusty_s3::actions::{DeleteObjects, DeleteObjectsResponse, ObjectIdentifier};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use std::borrow::Cow;
 use std::io::Read;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -92,15 +94,55 @@ pub trait Remote: Send + Sync {
 
 const SIGN_TTL: Duration = Duration::from_secs(600);
 
+/// A fresh OAuth access token on every call; the source caches and refreshes.
+pub trait TokenSource: Send + Sync {
+    fn token(&self) -> Result<String>;
+}
+
+#[derive(Clone)]
+enum Auth {
+    /// HMAC keys sign each request URL.
+    SigV4(Credentials),
+    /// Plain URLs with an `Authorization: Bearer` header.
+    Bearer(Arc<dyn TokenSource>),
+}
+
+impl Auth {
+    /// rusty-s3 builds plain URLs, without a signature, when given none.
+    fn creds(&self) -> Option<&Credentials> {
+        match self {
+            Auth::SigV4(c) => Some(c),
+            Auth::Bearer(_) => None,
+        }
+    }
+
+    /// The `Authorization` value to send, fetched once per operation: the
+    /// source refreshes well ahead of expiry, so retries can reuse it.
+    fn header(&self) -> Result<Option<String>> {
+        match self {
+            Auth::SigV4(_) => Ok(None),
+            Auth::Bearer(t) => Ok(Some(format!("Bearer {}", t.token()?))),
+        }
+    }
+}
+
+fn authorize<B>(req: ureq::RequestBuilder<B>, auth: &Option<String>) -> ureq::RequestBuilder<B> {
+    match auth {
+        Some(v) => req.header("authorization", v),
+        None => req,
+    }
+}
+
 pub struct S3Remote {
     bucket: Bucket,
-    creds: Credentials,
+    auth: Auth,
     agent: ureq::Agent,
 }
 
 impl S3Remote {
     /// Parse a nix-style S3 target: `s3://bucket?endpoint=HOST&region=R`.
-    /// Credentials from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
+    /// Credentials from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, or with
+    /// `&auth=gcp` a bearer token from Google Application Default Credentials.
     pub fn from_url(url: &str) -> Result<Self> {
         let rest = url
             .strip_prefix("s3://")
@@ -111,6 +153,7 @@ impl S3Remote {
         }
         let mut endpoint = None;
         let mut region = "auto".to_string();
+        let mut auth = None;
         for p in query.split('&').filter(|p| !p.is_empty()) {
             match p.split_once('=') {
                 Some(("endpoint", v)) => {
@@ -121,6 +164,7 @@ impl S3Remote {
                     })
                 }
                 Some(("region", v)) => region = v.to_string(),
+                Some(("auth", v)) => auth = Some(v),
                 _ => {}
             }
         }
@@ -132,26 +176,41 @@ impl S3Remote {
             region,
         )
         .context("bucket")?;
-        let key = std::env::var("AWS_ACCESS_KEY_ID").context("AWS_ACCESS_KEY_ID")?;
-        let secret = std::env::var("AWS_SECRET_ACCESS_KEY").context("AWS_SECRET_ACCESS_KEY")?;
-        Ok(Self {
+        let auth = match auth {
+            None => {
+                let key = std::env::var("AWS_ACCESS_KEY_ID").context("AWS_ACCESS_KEY_ID")?;
+                let secret =
+                    std::env::var("AWS_SECRET_ACCESS_KEY").context("AWS_SECRET_ACCESS_KEY")?;
+                Auth::SigV4(Credentials::new(key, secret))
+            }
+            Some("gcp") => Auth::Bearer(Arc::new(crate::gcp::Adc::new()?)),
+            Some(other) => bail!("remote auth={other} is unknown, expected auth=gcp: {url}"),
+        };
+        Ok(Self::new(bucket, auth))
+    }
+
+    fn new(bucket: Bucket, auth: Auth) -> Self {
+        Self {
             bucket,
-            creds: Credentials::new(key, secret),
+            auth,
             agent: ureq::Agent::config_builder()
                 .max_idle_connections(FANOUT)
                 .max_idle_connections_per_host(FANOUT)
                 .build()
                 .into(),
-        })
+        }
     }
-}
 
-impl S3Remote {
-    /// Presigned GET URLs for object keys, for a caller that brings its own
-    /// HTTP agent and timeouts.
-    pub fn presigner(&self) -> impl Fn(&str) -> String + Send + Sync + 'static {
-        let (bucket, creds) = (self.bucket.clone(), self.creds.clone());
-        move |key| bucket.get_object(Some(&creds), key).sign(SIGN_TTL).into()
+    /// GET requests for object keys, as a URL and an `Authorization` value,
+    /// for a caller that brings its own HTTP agent and timeouts.
+    pub fn requester(
+        &self,
+    ) -> impl Fn(&str) -> Result<(String, Option<String>)> + Send + Sync + 'static {
+        let (bucket, auth) = (self.bucket.clone(), self.auth.clone());
+        move |key| {
+            let url = bucket.get_object(auth.creds(), key).sign(SIGN_TTL);
+            Ok((url.into(), auth.header()?))
+        }
     }
 }
 
@@ -209,16 +268,19 @@ impl Remote for S3Remote {
         let mut out = Vec::new();
         let mut token: Option<String> = None;
         loop {
-            let mut action = self.bucket.list_objects_v2(Some(&self.creds));
+            let mut action = self.bucket.list_objects_v2(self.auth.creds());
             action.with_prefix(prefix);
             if let Some(t) = &token {
                 action.with_continuation_token(t);
             }
             let url = action.sign(SIGN_TTL);
-            let text = with_retry("LIST", prefix, || self.agent.get(url.as_str()).call())
-                .context("list")?
-                .body_mut()
-                .read_to_string()?;
+            let auth = self.auth.header()?;
+            let text = with_retry("LIST", prefix, || {
+                authorize(self.agent.get(url.as_str()), &auth).call()
+            })
+            .context("list")?
+            .body_mut()
+            .read_to_string()?;
             let parsed = rusty_s3::actions::ListObjectsV2::parse_response(&with_aws_list_ns(&text))
                 .context("list XML")?;
             for c in parsed.contents {
@@ -252,9 +314,12 @@ impl Remote for S3Remote {
     fn get_stream(&self, key: &str) -> Result<Option<Box<dyn std::io::Read + '_>>> {
         let url = self
             .bucket
-            .get_object(Some(&self.creds), key)
+            .get_object(self.auth.creds(), key)
             .sign(SIGN_TTL);
-        match with_retry("GET", key, || self.agent.get(url.as_str()).call()) {
+        let auth = self.auth.header()?;
+        match with_retry("GET", key, || {
+            authorize(self.agent.get(url.as_str()), &auth).call()
+        }) {
             Ok(resp) => Ok(Some(Box::new(resp.into_body().into_reader()))),
             Err(e) if status_of(&e) == Some(404) => Ok(None),
             Err(e) => Err(e).with_context(|| format!("GET {key}")),
@@ -264,12 +329,15 @@ impl Remote for S3Remote {
     fn get_prefix(&self, key: &str, len: usize) -> Result<Option<Vec<u8>>> {
         let url = self
             .bucket
-            .get_object(Some(&self.creds), key)
+            .get_object(self.auth.creds(), key)
             .sign(SIGN_TTL);
+        let auth = self.auth.header()?;
         // Presigned URLs sign only `host`, so an unsigned Range header is fine.
         let range = format!("bytes=0-{}", len.saturating_sub(1));
         match with_retry("GET", key, || {
-            self.agent.get(url.as_str()).header("range", &range).call()
+            authorize(self.agent.get(url.as_str()), &auth)
+                .header("range", &range)
+                .call()
         }) {
             Ok(resp) => {
                 // `take` covers an endpoint that ignores Range and answers 200.
@@ -290,9 +358,12 @@ impl Remote for S3Remote {
     fn exists(&self, key: &str) -> Result<bool> {
         let url = self
             .bucket
-            .head_object(Some(&self.creds), key)
+            .head_object(self.auth.creds(), key)
             .sign(SIGN_TTL);
-        match with_retry("HEAD", key, || self.agent.head(url.as_str()).call()) {
+        let auth = self.auth.header()?;
+        match with_retry("HEAD", key, || {
+            authorize(self.agent.head(url.as_str()), &auth).call()
+        }) {
             Ok(_) => Ok(true),
             Err(e) if matches!(status_of(&e), Some(404) | Some(403)) => Ok(false),
             Err(e) => Err(e).with_context(|| format!("HEAD {key}")),
@@ -302,20 +373,26 @@ impl Remote for S3Remote {
     fn put(&self, key: &str, body: &[u8]) -> Result<()> {
         let url = self
             .bucket
-            .put_object(Some(&self.creds), key)
+            .put_object(self.auth.creds(), key)
             .sign(SIGN_TTL);
-        with_retry("PUT", key, || self.agent.put(url.as_str()).send(body))
-            .with_context(|| format!("PUT {key}"))?;
+        let auth = self.auth.header()?;
+        with_retry("PUT", key, || {
+            authorize(self.agent.put(url.as_str()), &auth).send(body)
+        })
+        .with_context(|| format!("PUT {key}"))?;
         Ok(())
     }
 
     fn delete(&self, key: &str) -> Result<()> {
         let url = self
             .bucket
-            .delete_object(Some(&self.creds), key)
+            .delete_object(self.auth.creds(), key)
             .sign(SIGN_TTL);
-        with_retry("DELETE", key, || self.agent.delete(url.as_str()).call())
-            .with_context(|| format!("DELETE {key}"))?;
+        let auth = self.auth.header()?;
+        with_retry("DELETE", key, || {
+            authorize(self.agent.delete(url.as_str()), &auth).call()
+        })
+        .with_context(|| format!("DELETE {key}"))?;
         Ok(())
     }
 
@@ -326,10 +403,10 @@ impl Remote for S3Remote {
                 .iter()
                 .map(|k| ObjectIdentifier::new(k.clone()))
                 .collect();
-            let (url, body, md5) = sign_delete_objects(&self.bucket, &self.creds, &ids);
+            let (url, body, md5) = sign_delete_objects(&self.bucket, self.auth.creds(), &ids);
+            let auth = self.auth.header()?;
             let text = with_retry("DeleteObjects", &chunk[0], || {
-                self.agent
-                    .post(&url)
+                authorize(self.agent.post(&url), &auth)
                     .header("content-md5", &md5)
                     .send(body.as_bytes())
             })
@@ -384,10 +461,10 @@ fn with_aws_list_ns(xml: &str) -> Cow<'_, str> {
 /// `X-Amz-SignedHeaders`, and SigV4 only accepts lowercase names there.
 fn sign_delete_objects(
     bucket: &Bucket,
-    creds: &Credentials,
+    creds: Option<&Credentials>,
     ids: &[ObjectIdentifier],
 ) -> (String, String, String) {
-    let mut action = DeleteObjects::new(bucket, Some(creds), ids.iter());
+    let mut action = DeleteObjects::new(bucket, creds, ids.iter());
     let (body, md5) = action.clone().body_with_md5();
     action.headers_mut().insert("content-md5", md5.clone());
     (action.sign(SIGN_TTL).to_string(), body, md5)
@@ -469,11 +546,85 @@ mod tests {
         )
         .unwrap();
         let ids = [ObjectIdentifier::new("a.narinfo".to_string())];
-        let (url, _, _) = sign_delete_objects(&bucket, &Credentials::new("k", "s"), &ids);
+        let (url, _, _) = sign_delete_objects(&bucket, Some(&Credentials::new("k", "s")), &ids);
         assert!(
             url.contains("X-Amz-SignedHeaders=content-md5%3Bhost"),
             "SigV4 rejects uppercase signed header names: {url}"
         );
+    }
+
+    /// Hands out `t1`, `t2`, … so a test sees which call fetched which token.
+    struct CountingTokens(AtomicUsize);
+
+    impl TokenSource for CountingTokens {
+        fn token(&self) -> Result<String> {
+            Ok(format!("t{}", self.0.fetch_add(1, Ordering::Relaxed) + 1))
+        }
+    }
+
+    #[test]
+    fn bearer_mode_sends_unsigned_urls_with_the_current_token() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let seen = std::thread::spawn(move || {
+            (0..5)
+                .map(|_| {
+                    let req = server.recv().unwrap();
+                    let auth = req
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.equiv("authorization"))
+                        .map(|h| h.value.to_string());
+                    let line = format!("{} {} {auth:?}", req.method(), req.url());
+                    req.respond(tiny_http::Response::from_string("body"))
+                        .unwrap();
+                    line
+                })
+                .collect::<Vec<_>>()
+        });
+        let bucket = Bucket::new(
+            base.parse().unwrap(),
+            UrlStyle::Path,
+            "b".to_string(),
+            "auto".to_string(),
+        )
+        .unwrap();
+        let tokens = Arc::new(CountingTokens(AtomicUsize::new(0)));
+        let remote = S3Remote::new(bucket, Auth::Bearer(tokens));
+        remote.put("a.narinfo", b"x").unwrap();
+        assert_eq!(remote.get("a.narinfo").unwrap().unwrap(), b"body");
+        assert!(remote.exists("a.narinfo").unwrap());
+        remote.delete("a.narinfo").unwrap();
+        let (url, auth) = remote.requester()("nar/a.nar").unwrap();
+        assert_eq!(auth.as_deref(), Some("Bearer t5"));
+        assert_eq!(
+            remote
+                .agent
+                .get(&url)
+                .header("authorization", auth.unwrap())
+                .call()
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            seen.join().unwrap(),
+            [
+                r#"PUT /b/a.narinfo Some("Bearer t1")"#,
+                r#"GET /b/a.narinfo Some("Bearer t2")"#,
+                r#"HEAD /b/a.narinfo Some("Bearer t3")"#,
+                r#"DELETE /b/a.narinfo Some("Bearer t4")"#,
+                r#"GET /b/nar/a.nar Some("Bearer t5")"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_auth_mode() {
+        let err = S3Remote::from_url("s3://b?endpoint=storage.googleapis.com&auth=aws")
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("auth=aws is unknown"), "{err}");
     }
 }
 

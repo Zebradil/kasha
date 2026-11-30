@@ -57,8 +57,9 @@ pub struct Config {
     pub source_cooldown: Duration,
 }
 
-/// Maps an object key to the URL a source serves it at.
-pub type UrlFn = Box<dyn Fn(&str) -> String + Send + Sync>;
+/// Maps an object key to the URL a source serves it at, and the
+/// `Authorization` value that source wants, if any.
+pub type UrlFn = Box<dyn Fn(&str) -> Result<(String, Option<String>)> + Send + Sync>;
 
 /// One place a narinfo and its NAR can come from.
 pub struct Source {
@@ -100,7 +101,7 @@ pub fn sources(remote: Option<UrlFn>, upstreams: &[String]) -> Vec<Source> {
         Source {
             name: base.clone(),
             remote: false,
-            url: Box::new(move |key| format!("{base}/{key}")),
+            url: Box::new(move |key| Ok((format!("{base}/{key}"), None))),
         }
     });
     remote.into_iter().chain(upstreams).collect()
@@ -534,11 +535,22 @@ impl Pull {
         }))
     }
 
+    fn get(
+        &self,
+        source: usize,
+        key: &str,
+    ) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>> {
+        let (url, auth) = (self.sources[source].url)(key)?;
+        let req = self.agent.get(url);
+        Ok(match auth {
+            Some(v) => req.header("authorization", v),
+            None => req,
+        })
+    }
+
     fn get_narinfo(&self, i: usize, hash: &str) -> Result<Option<String>> {
-        let url = (self.sources[i].url)(&format!("{hash}.narinfo"));
         let resp = self
-            .agent
-            .get(url)
+            .get(i, &format!("{hash}.narinfo"))?
             .config()
             .timeout_global(Some(self.cfg.lookup_timeout))
             .build()
@@ -677,10 +689,8 @@ impl Pull {
     }
 
     fn download(&self, p: &Pending) -> Result<(TempFile, FileMeta)> {
-        let src = &self.sources[p.source];
         let resp = self
-            .agent
-            .get((src.url)(&p.info.url))
+            .get(p.source, &p.info.url)?
             .call()
             .with_context(|| format!("GET {}", p.info.url))?;
         let (tmp, mut file) = self.store.nar_temp(&p.file)?;
@@ -693,7 +703,7 @@ impl Pull {
             p.info.nar_size,
         )?;
         file.sync_all()?;
-        let bytes = if src.remote {
+        let bytes = if self.sources[p.source].remote {
             &self.stats.bytes_remote
         } else {
             &self.stats.bytes_upstream
@@ -1693,7 +1703,7 @@ Deriver: {hash}-pkg-{c}.drv\n",
         up1.add(&x);
         up1.add(&y);
         remote.add(&x);
-        let url: UrlFn = Box::new(move |key| format!("{remote_base}/{key}?signed"));
+        let url: UrlFn = Box::new(move |key| Ok((format!("{remote_base}/{key}?signed"), None)));
         let k = Kasha::start(Some(sources(Some(url), &[base1, base2])), config(), 10);
         // One at a time: a download in the background would interleave with
         // the next lookup in the logs.
@@ -2035,7 +2045,8 @@ Deriver: {hash}-pkg-{c}.drv\n",
 
     #[test]
     fn source_label_is_remote_or_the_upstream_host_without_credentials() {
-        let remote: UrlFn = Box::new(|k| format!("https://presigned.example/{k}?sig=secret"));
+        let remote: UrlFn =
+            Box::new(|k| Ok((format!("https://presigned.example/{k}?sig=secret"), None)));
         let ups = [
             "https://user:token@cache.example.org:8443/sub".to_string(),
             "https://cache.nixos.org".to_string(),

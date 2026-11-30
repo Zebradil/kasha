@@ -553,6 +553,14 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parses_gcs_delete_result() {
+        // GCS's answer to a quiet DeleteObjects, as captured on 2026-11-30.
+        let xml = "<?xml version='1.0' encoding='UTF-8'?><DeleteResult xmlns='http://s3.amazonaws.com/doc/2006-03-01/'/>";
+        let resp = DeleteObjectsResponse::parse(xml).unwrap();
+        assert!(resp.errors.is_empty());
+    }
+
     /// Hands out `t1`, `t2`, … so a test sees which call fetched which token.
     struct CountingTokens(AtomicUsize);
 

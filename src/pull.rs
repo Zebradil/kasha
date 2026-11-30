@@ -976,10 +976,16 @@ mod tests {
 
         fn answer(&self, req: tiny_http::Request) {
             let url = req.url().trim_start_matches('/').to_string();
+            let auth = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("authorization"))
+                .map(|h| format!(" [{}]", h.value))
+                .unwrap_or_default();
             self.log
                 .lock()
                 .unwrap()
-                .push(format!("{} {url}", req.method()));
+                .push(format!("{} {url}{auth}", req.method()));
             let key = url.split('?').next().unwrap_or_default().to_string();
             let hold = self.hold.lock().unwrap();
             drop(
@@ -1729,6 +1735,37 @@ Deriver: {hash}-pkg-{c}.drv\n",
             [narinfo(&y), format!("GET {}", y.key), narinfo(&z)]
         );
         assert_eq!(up2.log(), [narinfo(&z), format!("GET {}", z.key)]);
+    }
+
+    #[test]
+    fn remote_requests_carry_the_authorization_its_url_fn_returns() {
+        let (remote, remote_base) = Upstream::start();
+        let o = object(&key(), 'a', "xz");
+        remote.add(&o);
+        let url: UrlFn =
+            Box::new(move |key| Ok((format!("{remote_base}/{key}"), Some("Bearer t".into()))));
+        let k = Kasha::start(Some(sources(Some(url), &[])), config(), 10);
+        assert_eq!(k.narinfo(&o).0, 200);
+        k.settle();
+        assert_eq!(
+            remote.log(),
+            [
+                format!("GET {}.narinfo [Bearer t]", o.hash),
+                format!("GET {} [Bearer t]", o.key)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_remote_without_a_token_falls_through_to_the_upstreams() {
+        let (up, base) = Upstream::start();
+        let o = object(&key(), 'a', "xz");
+        up.add(&o);
+        let url: UrlFn = Box::new(|_| anyhow::bail!("no token"));
+        let k = Kasha::start(Some(sources(Some(url), &[base])), config(), 10);
+        assert_eq!(k.narinfo(&o).0, 200);
+        k.settle();
+        assert!(k.app.store.has(&o.hash));
     }
 
     #[test]

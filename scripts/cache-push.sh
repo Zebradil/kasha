@@ -141,6 +141,7 @@ fi
 # Extra `nix copy` arguments; only box mode sets any.
 copy_opts=()
 target_url=""
+file_cache=""
 if [[ -n "${KASHA_BOX_URL:-}" || -n "${KASHA_TOKEN:-}" ]]; then
   if [[ -z "${KASHA_BOX_URL:-}" || -z "${KASHA_TOKEN:-}" ]]; then
     echo "::error::Box push needs both KASHA_BOX_URL and KASHA_TOKEN." >&2
@@ -173,7 +174,7 @@ elif [[ "$CACHE_S3_URL" == http://* || "$CACHE_S3_URL" == https://* ]]; then
   echo "::error::CACHE_S3_URL is '${CACHE_S3_URL}', which looks like a read-only pull URL." >&2
   echo "::error::Set cache-s3-url to the writable s3:// push target (e.g. s3://bucket?region=…&endpoint=…)." >&2
   exit 1
-elif [[ "$CACHE_S3_URL" == *auth=gcp* ]]; then
+elif [[ "$CACHE_S3_URL" == *\?* && "&${CACHE_S3_URL#*\?}&" == *"&auth=gcp&"* ]]; then
   if [[ -z "${KASHA_BIN:-}" ]]; then
     echo "::error::CACHE_S3_URL has auth=gcp, which needs KASHA_BIN to upload: Nix's S3 store cannot send a bearer token." >&2
     exit 1
@@ -203,7 +204,7 @@ if [[ -n "$target_url" ]]; then
   echo "Pushing ${#store_paths[@]} path(s) to ${push_url}…"
   # The `+` guard: bash 3.2 (macOS) treats an empty array as unbound under `set -u`.
   nix copy ${copy_opts[@]+"${copy_opts[@]}"} --to "$push_url" "${store_paths[@]}"
-  if [[ -n "${file_cache:-}" ]]; then
+  if [[ -n "$file_cache" ]]; then
     echo "Uploading ${file_cache} to ${target_url}…"
     "$KASHA_BIN" upload --from "$file_cache" --to "$target_url"
   fi

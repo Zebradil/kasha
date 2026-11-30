@@ -163,8 +163,9 @@ enum Cmd {
         /// ISO-8601 UTC; defaults to now.
         #[arg(long)]
         timestamp: Option<String>,
-        /// Publish target: s3://bucket?endpoint=… (AWS_* creds) or an
-        /// http(s):// box URL (KASHA_TOKEN). Prints to stdout either way.
+        /// Publish target: s3://bucket?endpoint=… (AWS_* creds, or Google
+        /// credentials with &auth=gcp) or an http(s):// box URL (KASHA_TOKEN).
+        /// Prints to stdout either way.
         #[arg(long)]
         to: Option<String>,
     },

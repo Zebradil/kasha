@@ -5,14 +5,20 @@
 
 use anyhow::{Context, Result};
 use google_cloud_auth::credentials::{AccessTokenCredentials, Builder};
+use std::time::Duration;
 
 use crate::remote::TokenSource;
 
+/// Cap on one token fetch. A cached token returns at once; only a refresh
+/// waits, and an unreachable metadata server must not hold a caller (a
+/// pull-through lookup slot, say) for the OS connect timeout.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub struct Adc {
-    // Owns the background task that keeps the token cache fresh, so it must
-    // outlive `creds`; a worker thread keeps that task running between calls.
-    rt: tokio::runtime::Runtime,
+    // Fields drop in declaration order: `creds` aborts its refresh task while
+    // `rt`, which owns that task and runs it on its worker, still exists.
     creds: AccessTokenCredentials,
+    rt: tokio::runtime::Runtime,
 }
 
 impl Adc {
@@ -33,7 +39,7 @@ impl Adc {
                 .build_access_token_credentials()
                 .context("Google Application Default Credentials")?
         };
-        Ok(Self { rt, creds })
+        Ok(Self { creds, rt })
     }
 }
 
@@ -41,7 +47,11 @@ impl TokenSource for Adc {
     fn token(&self) -> Result<String> {
         let t = self
             .rt
-            .block_on(self.creds.access_token())
+            // Built inside the runtime: a timeout registers its timer when created.
+            .block_on(async {
+                tokio::time::timeout(TOKEN_TIMEOUT, self.creds.access_token()).await
+            })
+            .context("Google access token: timed out")?
             .context("Google access token")?;
         Ok(t.token)
     }

@@ -33,6 +33,8 @@ pub fn upload(dir: &Path, remote: &dyn Remote) -> Result<usize> {
         );
         // shortcut: each NAR is buffered whole, as in mirror-up; stream it if
         // pushes carry NARs too large for FANOUT of them to fit in memory.
+        // Two missing paths with byte-identical NARs share `info.url` and may
+        // both PUT it; the result is the same object, at one extra upload.
         let nar =
             std::fs::read(dir.join(&info.url)).with_context(|| format!("read {}", info.url))?;
         remote.put(&info.url, &nar)?;

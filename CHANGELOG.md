@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.20.0](https://github.com/Zebradil/kasha/compare/v0.19.0...v0.20.0) (2026-11-30)
+
+
+### Features
+
+* **remote:** OAuth bearer auth from Google ADC with auth=gcp ([f25d6a0](https://github.com/Zebradil/kasha/commit/f25d6a0df63306b9bd9c47062e316b1ac73e15b7))
+* **upload:** push a file:// binary cache to the remote with kasha upload ([556f93c](https://github.com/Zebradil/kasha/commit/556f93ccbf8d6a51619c2f97cc450a98ae0ad527))
+
+
+### Fixes
+
+* bound token fetches and tighten auth=gcp detection ([e94e217](https://github.com/Zebradil/kasha/commit/e94e217f9ce79f079364a8a08e74e37c3977acac))
+
+
+### Documentation
+
+* auth=gcp for Google Cloud Storage remotes, ADR-0017 ([150e075](https://github.com/Zebradil/kasha/commit/150e07562ccdb88adc20f327eae5858b7535a892))
+* kasha upload in components, objectUser rationale, fork PR gating ([e17f714](https://github.com/Zebradil/kasha/commit/e17f714cff27c1e4826aa162d432996bd299cc29))
+* regenerate CLI reference for kasha upload ([95452b2](https://github.com/Zebradil/kasha/commit/95452b21ab64c0614e0558f9af66009a3131383c))
+
 ## [0.19.0](https://github.com/Zebradil/kasha/compare/v0.18.0...v0.19.0) (2026-11-25)
 
 

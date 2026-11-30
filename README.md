@@ -54,7 +54,11 @@ Environment contract (all also available as flags, see `kasha serve --help`):
 | `KASHA_UNLISTED_MAX_BYTES`                  | bytes kept of paths no retained manifest lists; least recently used go first    | —                         |
 | `KASHA_REENCODE`                            | re-encode stored xz, bzip2 and uncompressed NARs as zstd (see below)            | off                       |
 
-The box needs read/write (never delete) remote credentials via `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+The box needs read/write (never delete) remote credentials via `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. For
+Google Cloud Storage, append `&auth=gcp` to the remote URL instead
+(`s3://bucket?endpoint=storage.googleapis.com&auth=gcp`): kasha then sends an OAuth bearer token from Google
+Application Default Credentials (metadata server, workload identity federation, `gcloud auth application-default
+login` or a service account key) and needs no HMAC keys.
 
 ### Pull-through
 

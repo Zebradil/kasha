@@ -55,6 +55,10 @@ docker run -d -p 5000:5000 -v kasha-data:/kasha \
   scheme gets `https://`, and `region` defaults to `auto`.
 - The AWS credentials need read and write on the bucket, never delete. Deleting is the
   [remote GC sweep](../remote-gc/)'s job, which runs elsewhere.
+- On Google Cloud Storage, use `KASHA_REMOTE='s3://bucket?endpoint=storage.googleapis.com&auth=gcp'` and drop the AWS
+  credentials. kasha takes an OAuth token from Google Application Default Credentials: the metadata server on a GCE
+  VM, GKE workload identity or a host running identity-metadata-server, or the file `GOOGLE_APPLICATION_CREDENTIALS`
+  names. The identity needs `roles/storage.objectUser` on the bucket.
 
 The store is flat files with no database, so any storage class works for the volume. On k3s, run the box as an
 always-on workload with a stable `LoadBalancer` or `NodePort` address and its data on a PVC mounted at `/kasha`.

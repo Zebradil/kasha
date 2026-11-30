@@ -10,7 +10,8 @@ by hand, never on the box.
 ## Prerequisites
 
 - S3 credentials that can list, read and delete in the remote cache's bucket, as `AWS_ACCESS_KEY_ID` and
-  `AWS_SECRET_ACCESS_KEY`.
+  `AWS_SECRET_ACCESS_KEY`. On Google Cloud Storage, add `&auth=gcp` to the remote URL instead and run with Google
+  Application Default Credentials whose identity has `roles/storage.objectUser` on the bucket.
 - The remote cache URL, `s3://bucket?endpoint=…&region=…`, as `--remote` or `KASHA_REMOTE`.
 - The `kasha` binary, or the `ghcr.io/zebradil/kasha-box` image (the image's entrypoint is `kasha`).
 

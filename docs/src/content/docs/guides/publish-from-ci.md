@@ -107,8 +107,9 @@ Blank lines are dropped and the list is sorted and deduplicated:
 
 - `--timestamp` takes an RFC 3339 UTC time and defaults to now. Retention ages generations by it.
 - `--branch main` puts the generation in the long retention tier; any other branch gets the short one.
-- `--to s3://…` uses the `AWS_*` credentials; `--to http(s)://box` pushes to a box with `KASHA_TOKEN`
-  (see [Push from a client](../push-from-client/)).
+- `--to s3://…` uses the `AWS_*` credentials, or Google Application Default Credentials when the URL carries
+  `&auth=gcp` (in GitHub Actions, run `google-github-actions/auth` first); `--to http(s)://box` pushes to a box with
+  `KASHA_TOKEN` (see [Push from a client](../push-from-client/)).
 - An empty closure, a path outside `/nix/store`, or an invalid timestamp is an error, and nothing is published.
 
 Publish the manifest after the push has finished: mirror-down fetches exactly the listed paths, and any it cannot find

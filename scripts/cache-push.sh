@@ -22,6 +22,12 @@ set -euo pipefail
 #   AWS_ACCESS_KEY_ID
 #   AWS_SECRET_ACCESS_KEY     S3 credentials                    (skip push when empty)
 #
+# A CACHE_S3_URL with `auth=gcp` (Google Cloud Storage, no HMAC keys) needs no AWS
+# credentials: Nix's S3 store signs with SigV4 only, so `nix copy` writes a local
+# file:// cache and `$KASHA_BIN upload` sends it with a token from Google
+# Application Default Credentials. Compression then comes from CACHE_STORE_PARAMS
+# alone, since the s3:// URL is never handed to Nix.
+#
 # Push to a kasha box instead of S3 (both set, or neither): the box accepts the
 # push at LAN speed and its mirror-up uploads the generation to the remote cache
 # afterwards, so the caller does not wait for that upload. CACHE_S3_URL and the
@@ -167,6 +173,13 @@ elif [[ "$CACHE_S3_URL" == http://* || "$CACHE_S3_URL" == https://* ]]; then
   echo "::error::CACHE_S3_URL is '${CACHE_S3_URL}', which looks like a read-only pull URL." >&2
   echo "::error::Set cache-s3-url to the writable s3:// push target (e.g. s3://bucket?region=…&endpoint=…)." >&2
   exit 1
+elif [[ "$CACHE_S3_URL" == *auth=gcp* ]]; then
+  if [[ -z "${KASHA_BIN:-}" ]]; then
+    echo "::error::CACHE_S3_URL has auth=gcp, which needs KASHA_BIN to upload: Nix's S3 store cannot send a bearer token." >&2
+    exit 1
+  fi
+  target_url="$CACHE_S3_URL"
+  file_cache="$workdir/cache"
 elif [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
   echo "::warning::Remote cache push skipped — AWS credentials are not set." >&2
 else
@@ -177,7 +190,8 @@ if [[ -n "$target_url" ]]; then
   # `compression` is a BinaryCacheStore setting, so it travels only as a URL query parameter —
   # `--option compression zstd` is silently ignored. Applied to the push URL alone: `kasha emit`
   # below takes the plain URL, since store settings mean nothing to a manifest PUT.
-  push_url="$target_url"
+  push_url="${file_cache:+file://$file_cache}"
+  push_url="${push_url:-$target_url}"
   store_params="${CACHE_STORE_PARAMS-compression=zstd&compression-level=6}"
   if [[ -n "$store_params" ]]; then
     case "$push_url" in
@@ -189,6 +203,10 @@ if [[ -n "$target_url" ]]; then
   echo "Pushing ${#store_paths[@]} path(s) to ${push_url}…"
   # The `+` guard: bash 3.2 (macOS) treats an empty array as unbound under `set -u`.
   nix copy ${copy_opts[@]+"${copy_opts[@]}"} --to "$push_url" "${store_paths[@]}"
+  if [[ -n "${file_cache:-}" ]]; then
+    echo "Uploading ${file_cache} to ${target_url}…"
+    "$KASHA_BIN" upload --from "$file_cache" --to "$target_url"
+  fi
   pushed=1
 fi
 

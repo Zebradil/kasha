@@ -38,7 +38,7 @@ are empty, so a run without a key or credentials does nothing harmful:
 | `CACHE_S3_URL` | `nix copy --to` target and manifest target; must be `s3://`, an `http(s)://` URL is an error | push and emit skipped |
 | `CACHE_STORE_PARAMS` | store settings appended to the push URL | defaults to `compression=zstd&compression-level=6` |
 | `CACHE_SIGNING_KEY_FILE` | `nix store sign --recursive` | signing skipped |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | S3 credentials | push and emit skipped |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | S3 credentials; unused when `CACHE_S3_URL` has `auth=gcp` | push and emit skipped |
 | `KASHA_FLAKE` | flake id the manifests are filed under | emit skipped |
 | `KASHA_BIN` | path to the `kasha` binary | emit skipped |
 | `KASHA_GEN`, `KASHA_BRANCH`, `KASHA_ATTR` | manifest fields in `--paths-file` mode | emit skipped in that mode |
@@ -46,6 +46,35 @@ are empty, so a run without a key or credentials does nothing harmful:
 
 `CACHE_STORE_PARAMS` is not applied when `CACHE_S3_URL` already names a `compression`. Set it to an empty string to push
 with Nix's own default.
+
+### Google Cloud Storage without HMAC keys
+
+With `CACHE_S3_URL='s3://bucket?endpoint=storage.googleapis.com&auth=gcp'` the script needs no AWS credentials, but
+does need `KASHA_BIN`. Nix's own S3 store signs with SigV4 only, so the script runs `nix copy` into a temporary
+`file://` cache and then [`kasha upload`](../../reference/cli/kasha-upload/), which sends each missing NAR and then
+its narinfo with an OAuth token from Google Application Default Credentials. In GitHub Actions, authenticate first
+through workload identity federation:
+
+```yaml
+permissions: { id-token: write, contents: read }
+steps:
+  - uses: google-github-actions/auth@v3
+    with:
+      workload_identity_provider: projects/123/locations/global/workloadIdentityPools/github/providers/github
+      service_account: nix-cache-writer@my-project.iam.gserviceaccount.com
+  - run: nix run 'github:Zebradil/kasha#kasha-cache-push' -- --paths-file paths.txt
+    env:
+      CACHE_S3_URL: s3://my-cache?endpoint=storage.googleapis.com&auth=gcp
+      KASHA_BIN: ...
+```
+
+The closure is written to disk twice, once in the Nix store and once in the temporary cache. Compression comes from
+`CACHE_STORE_PARAMS` alone, since the `s3://` URL is never passed to Nix.
+
+:::caution[Unverified]
+The workflow above was not run from GitHub Actions while writing this page. The same push against a local endpoint,
+with a token from `gcloud auth application-default login`, uploaded every path and the manifest.
+:::
 
 The script takes its store paths from one of three sources:
 

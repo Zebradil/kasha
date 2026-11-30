@@ -10,6 +10,7 @@ mod remote;
 mod retention;
 mod server;
 mod store;
+mod upload;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -166,6 +167,16 @@ enum Cmd {
         /// http(s):// box URL (KASHA_TOKEN). Prints to stdout either way.
         #[arg(long)]
         to: Option<String>,
+    },
+    /// Upload a local binary cache (`nix copy --to file://DIR`) to the remote
+    /// cache, skipping paths it already holds; the push for `auth=gcp` remotes.
+    Upload {
+        /// Directory `nix copy --to file://…` wrote.
+        #[arg(long)]
+        from: std::path::PathBuf,
+        /// Remote cache as s3://bucket?endpoint=…&region=… (read/write creds).
+        #[arg(long, env = "KASHA_REMOTE")]
+        to: String,
     },
     /// Sweep the remote cache (run from CI with delete-capable creds).
     Gc {
@@ -443,6 +454,11 @@ fn main() -> Result<()> {
                 }
                 Some(url) => bail!("unsupported --to target: {url}"),
             }
+            Ok(())
+        }
+
+        Cmd::Upload { from, to } => {
+            upload::upload(&from, &S3Remote::from_url(&to)?)?;
             Ok(())
         }
 

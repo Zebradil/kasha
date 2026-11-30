@@ -58,7 +58,9 @@ docker run -d -p 5000:5000 -v kasha-data:/kasha \
 - On Google Cloud Storage, use `KASHA_REMOTE='s3://bucket?endpoint=storage.googleapis.com&auth=gcp'` and drop the AWS
   credentials. kasha takes an OAuth token from Google Application Default Credentials: the metadata server on a GCE
   VM, GKE workload identity or a host running identity-metadata-server, or the file `GOOGLE_APPLICATION_CREDENTIALS`
-  names. The identity needs `roles/storage.objectUser` on the bucket.
+  names. The identity needs `roles/storage.objectUser` on the bucket. That role can delete, which the box never does;
+  it is still the right one, because GCS checks `storage.objects.delete` to overwrite an object, as mirror-up does
+  for a re-pushed manifest, and `roles/storage.objectCreator` lacks it.
 
 The store is flat files with no database, so any storage class works for the volume. On k3s, run the box as an
 always-on workload with a stable `LoadBalancer` or `NodePort` address and its data on a PVC mounted at `/kasha`.

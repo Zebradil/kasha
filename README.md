@@ -12,6 +12,7 @@ remote cache.
 - `kasha emit`: build and publish a v3 generation manifest (closure paths on stdin).
 - `kasha gc`: sweep the remote cache; run from CI with delete-capable credentials.
 - `kasha ls`: list the remote cache's generations with the verdict `kasha gc` would apply; read-only.
+- `kasha upload`: upload a local `file://` binary cache to the remote cache; the push for `auth=gcp` remotes.
 - `kasha sweep`: run one box sweep now (e.g. `kubectl exec` into a running box) and exit.
 - `nixosModules.consumer`: host-scoped static substituter selection — box first, remote cache second, low
   `connect-timeout`.

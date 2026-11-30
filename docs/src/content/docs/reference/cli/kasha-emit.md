@@ -16,6 +16,6 @@ Options:
       --branch <BRANCH>        Source branch; `main` selects the main retention tier, anything else the other tier
       --attr <ATTR>            Built attribute; generations are retained per (flake, branch, attr) group
       --timestamp <TIMESTAMP>  ISO-8601 UTC; defaults to now
-      --to <TO>                Publish target: s3://bucket?endpoint=… (AWS_* creds) or an http(s):// box URL (KASHA_TOKEN). Prints to stdout either way
+      --to <TO>                Publish target: s3://bucket?endpoint=… (AWS_* creds, or Google credentials with &auth=gcp) or an http(s):// box URL (KASHA_TOKEN). Prints to stdout either way
   -h, --help                   Print help
 ```

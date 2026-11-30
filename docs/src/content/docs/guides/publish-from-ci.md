@@ -68,6 +68,10 @@ steps:
       KASHA_BIN: ...
 ```
 
+Unlike the AWS credentials, which the script checks and skips the push without, nothing tells it that the job has no
+Google credentials: `kasha upload` then fails the step. Gate the step the same way as the auth step, for example
+skipping both on pull requests from forks, which get no OIDC token for your pool.
+
 The closure is written to disk twice, once in the Nix store and once in the temporary cache. Compression comes from
 `CACHE_STORE_PARAMS` alone, since the `s3://` URL is never passed to Nix.
 

@@ -104,8 +104,7 @@ impl NarInfo {
         store_hash_of(&self.store_path)
     }
 
-    /// `NarHash` as raw sha256 bytes; None for any other algorithm or
-    /// encoding than `sha256:` in nix32 or hex.
+    /// `NarHash` as raw sha256 bytes, as `sha256_of` reads it.
     pub fn nar_sha256(&self) -> Option<[u8; 32]> {
         sha256_of(&self.nar_hash)
     }

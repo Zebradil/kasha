@@ -76,8 +76,15 @@ const STORE_WORKERS: usize = 4;
 /// hold, so `upload` cannot send a path alone. Returns the number of paths
 /// uploaded.
 pub fn upload_store(paths: &[String], remote: &dyn Remote) -> Result<usize> {
+    // No installables would make nix query the flake in the working directory.
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    // `--` keeps a path starting with `-` (`--all`, `--recursive`) from
+    // widening what is uploaded; `--offline` fails a missing path at once
+    // instead of asking substituters first.
     let out = Command::new("nix")
-        .args(["path-info", "--json", "--sigs"])
+        .args(["path-info", "--json", "--sigs", "--offline", "--"])
         .args(paths)
         .output()
         .context("run nix path-info")?;
@@ -87,12 +94,17 @@ pub fn upload_store(paths: &[String], remote: &dyn Remote) -> Result<usize> {
         String::from_utf8_lossy(&out.stderr).trim()
     );
     let infos = parse_path_info(&String::from_utf8(out.stdout)?)?;
-    upload_infos(&infos, remote, encode_from_store)
+    upload_infos(&infos, remote, |info| {
+        let mut dump = Command::new("nix-store");
+        dump.args(["--dump", &info.path]);
+        encode_from(info, dump)
+    })
 }
 
-fn encode_from_store(info: &PathInfo) -> Result<Encoded> {
-    let mut child = Command::new("nix-store")
-        .args(["--dump", &info.path])
+/// Encodes the NAR `dump` prints; a dump that exits unsuccessfully fails even
+/// when its output matched.
+fn encode_from(info: &PathInfo, mut dump: Command) -> Result<Encoded> {
+    let mut child = dump
         .stdout(Stdio::piped())
         .spawn()
         .with_context(|| format!("run nix-store --dump {}", info.path))?;
@@ -144,7 +156,10 @@ fn encode(info: &PathInfo, mut nar: impl Read) -> Result<Encoded> {
     let mut zstd = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
     let (mut hash, mut size, mut buf) = (Sha256::new(), 0u64, vec![0; 1 << 16]);
     loop {
-        let n = nar.read(&mut buf)?;
+        let n = match nar.read(&mut buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            n => n?,
+        };
         if n == 0 {
             break;
         }
@@ -393,6 +408,68 @@ mod tests {
         let other = file_nar(b"y");
         assert!(upload_infos(&infos, &remote, |i| encode(i, &other[..])).is_err());
         assert!(remote.keys().is_empty());
+    }
+
+    #[test]
+    fn content_addressed_path_keeps_its_ca_and_lists_references_sorted() {
+        let nar = file_nar(b"src");
+        let nar_sha = Sha256::digest(&nar);
+        let path = crate::narinfo::source_path(&nar_sha, "source");
+        let ca = format!("fixed:r:sha256:{}", nix32_encode(&nar_sha));
+        let json = serde_json::json!({ path.clone(): {
+            "ca": ca,
+            "narHash": format!("sha256:{}", nix32_encode(&nar_sha)),
+            "narSize": nar.len(),
+            "references": [],
+            "signatures": [],
+        }});
+        let e = encode(&parse_path_info(&json.to_string()).unwrap()[0], &nar[..]).unwrap();
+        let info = NarInfo::parse(&e.narinfo).unwrap();
+        assert!(
+            e.narinfo.contains(&format!("References: \nCA: {ca}\n")),
+            "{}",
+            e.narinfo
+        );
+        // No signature: the content address alone proves the path.
+        assert!(info.verify(&[]));
+
+        let refs = serde_json::json!({ path: {
+            "narHash": format!("sha256:{}", nix32_encode(&nar_sha)),
+            "narSize": nar.len(),
+            "references": ["/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-z", "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-y"],
+        }});
+        assert_eq!(
+            parse_path_info(&refs.to_string()).unwrap()[0].references,
+            [
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-y",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-z"
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_dump_publishes_nothing_even_with_the_right_bytes() {
+        let nar = file_nar(b"x");
+        let (json, _) = path_info_json(&nar);
+        let infos = parse_path_info(&json).unwrap();
+        let dir = tempfile_dir();
+        let file = dir.join("nar");
+        std::fs::write(&file, &nar).unwrap();
+        let dump = |exit: u8| {
+            let mut c = Command::new("sh");
+            c.args(["-c", &format!("cat \"$0\"; exit {exit}")])
+                .arg(&file);
+            c
+        };
+        let remote = FakeRemote::default();
+
+        assert!(upload_infos(&infos, &remote, |i| encode_from(i, dump(1))).is_err());
+        assert!(remote.keys().is_empty());
+        assert_eq!(
+            upload_infos(&infos, &remote, |i| encode_from(i, dump(0))).unwrap(),
+            1
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

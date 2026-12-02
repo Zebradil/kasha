@@ -45,7 +45,7 @@ pub fn fan_out_n<T: Sync, R: Send>(
     let done = AtomicUsize::new(0);
     let f = &f;
     std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..workers.min(items.len()))
+        let workers: Vec<_> = (0..workers.max(1).min(items.len()))
             .map(|_| {
                 scope.spawn(|| -> Result<Vec<R>> {
                     let mut out = Vec::new();

@@ -42,7 +42,7 @@ pub fn upload(dir: &Path, remote: &dyn Remote) -> Result<usize> {
         // both PUT it; the result is the same object, at one extra upload.
         let nar =
             std::fs::read(dir.join(&info.url)).with_context(|| format!("read {}", info.url))?;
-        remote.put(&info.url, &nar)?;
+        put_nar(remote, &info.url, &nar)?;
         remote.put(key, raw.as_bytes())?;
         Ok(true)
     })?;
@@ -53,6 +53,16 @@ pub fn upload(dir: &Path, remote: &dyn Remote) -> Result<usize> {
     let n = uploaded.iter().filter(|u| **u).count();
     tracing::info!(uploaded = n, present = keys.len() - n, "upload finished");
     Ok(n)
+}
+
+/// Uploads a NAR the remote lacks. NAR keys name their content, so one already
+/// there, from another path with the same bytes, is left as it is: create-only
+/// credentials (GCS `objectCreator`) may not overwrite it.
+fn put_nar(remote: &dyn Remote, url: &str, body: &[u8]) -> Result<()> {
+    if !remote.exists(url)? {
+        remote.put(url, body)?;
+    }
+    Ok(())
 }
 
 /// One store path as `nix path-info --json --sigs` describes it.
@@ -125,7 +135,7 @@ fn upload_infos(
             return Ok(false);
         }
         let e = encode(info)?;
-        remote.put(&e.url, &e.body)?;
+        put_nar(remote, &e.url, &e.body)?;
         remote.put(&key, e.narinfo.as_bytes())?;
         Ok(true)
     })?;
@@ -270,6 +280,21 @@ mod tests {
     }
 
     #[test]
+    fn present_nar_is_not_put_again() {
+        let dir = tempfile_dir();
+        std::fs::create_dir(dir.join("nar")).unwrap();
+        std::fs::write(dir.join("a.narinfo"), narinfo("a", "nar/a.nar.zst")).unwrap();
+        std::fs::write(dir.join("nar/a.nar.zst"), "a").unwrap();
+        let remote = FakeRemote::default();
+        remote.insert("nar/a.nar.zst", b"theirs");
+
+        assert_eq!(upload(&dir, &remote).unwrap(), 1);
+        assert_eq!(remote.get("nar/a.nar.zst").unwrap().unwrap(), b"theirs");
+        assert!(remote.get("a.narinfo").unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn missing_nar_fails_without_uploading_its_narinfo() {
         let dir = tempfile_dir();
         std::fs::write(dir.join("a.narinfo"), narinfo("a", "nar/a.nar.zst")).unwrap();
@@ -394,6 +419,13 @@ mod tests {
 
         upload_infos(&infos, &remote, |i| encode(i, &nar[..])).unwrap();
         assert_eq!(remote.get(&theirs).unwrap().unwrap(), b"their zstd bytes");
+        // Another path with these bytes already uploaded the same FileHash key.
+        let url = encode(&infos[0], &nar[..]).unwrap().url;
+        let infos =
+            parse_path_info(&json.replace(HASH, "zyxwvsrqpnmlkjihgfdcba9876543210")).unwrap();
+        remote.insert(&url, b"stored first");
+        upload_infos(&infos, &remote, |i| encode(i, &nar[..])).unwrap();
+        assert_eq!(remote.get(&url).unwrap().unwrap(), b"stored first");
         assert_eq!(
             remote.get("nix-cache-info").unwrap().unwrap(),
             b"StoreDir: /nix/store\nPriority: 30\n"

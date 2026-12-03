@@ -42,7 +42,7 @@ pub fn upload(dir: &Path, remote: &dyn Remote) -> Result<usize> {
         // both PUT it; the result is the same object, at one extra upload.
         let nar =
             std::fs::read(dir.join(&info.url)).with_context(|| format!("read {}", info.url))?;
-        remote.put(&info.url, &nar)?;
+        put_nar(remote, &info.url, &nar)?;
         remote.put(key, raw.as_bytes())?;
         Ok(true)
     })?;
@@ -53,6 +53,20 @@ pub fn upload(dir: &Path, remote: &dyn Remote) -> Result<usize> {
     let n = uploaded.iter().filter(|u| **u).count();
     tracing::info!(uploaded = n, present = keys.len() - n, "upload finished");
     Ok(n)
+}
+
+/// Uploads a NAR the remote lacks. NAR keys name their content, so one already
+/// there, from another path with the same bytes, is left as it is: create-only
+/// credentials (GCS `objectCreator`) may not overwrite it.
+fn put_nar(remote: &dyn Remote, url: &str, body: &[u8]) -> Result<()> {
+    if remote.exists(url)? {
+        return Ok(());
+    }
+    // Another worker uploading a path with the same bytes may create it
+    // between the check and the PUT, which create-only credentials then refuse.
+    remote
+        .put(url, body)
+        .or_else(|e| if remote.exists(url)? { Ok(()) } else { Err(e) })
 }
 
 /// One store path as `nix path-info --json --sigs` describes it.
@@ -125,7 +139,7 @@ fn upload_infos(
             return Ok(false);
         }
         let e = encode(info)?;
-        remote.put(&e.url, &e.body)?;
+        put_nar(remote, &e.url, &e.body)?;
         remote.put(&key, e.narinfo.as_bytes())?;
         Ok(true)
     })?;
@@ -270,6 +284,75 @@ mod tests {
     }
 
     #[test]
+    fn present_nar_is_not_put_again() {
+        let dir = tempfile_dir();
+        std::fs::create_dir(dir.join("nar")).unwrap();
+        std::fs::write(dir.join("a.narinfo"), narinfo("a", "nar/a.nar.zst")).unwrap();
+        std::fs::write(dir.join("nar/a.nar.zst"), "a").unwrap();
+        let remote = FakeRemote::default();
+        remote.insert("nar/a.nar.zst", b"theirs");
+
+        assert_eq!(upload(&dir, &remote).unwrap(), 1);
+        assert_eq!(remote.get("nar/a.nar.zst").unwrap().unwrap(), b"theirs");
+        assert!(remote.get("a.narinfo").unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Create-only, as GCS `objectCreator`: a PUT over an existing key fails.
+    /// `exists` misses each key once, as when another worker creates it
+    /// between this worker's check and PUT. `down` fails every PUT.
+    #[derive(Default)]
+    struct RacingCreateOnly {
+        inner: FakeRemote,
+        checked: std::sync::Mutex<std::collections::HashSet<String>>,
+        down: bool,
+    }
+
+    impl Remote for RacingCreateOnly {
+        fn list(&self, prefix: &str) -> Result<Vec<(String, std::time::SystemTime)>> {
+            self.inner.list(prefix)
+        }
+        fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+            self.inner.get(key)
+        }
+        fn get_stream(&self, key: &str) -> Result<Option<Box<dyn Read + '_>>> {
+            self.inner.get_stream(key)
+        }
+        fn exists(&self, key: &str) -> Result<bool> {
+            let first = self.checked.lock().unwrap().insert(key.into());
+            Ok(!first && self.inner.exists(key)?)
+        }
+        fn put(&self, key: &str, body: &[u8]) -> Result<()> {
+            ensure!(!self.down, "{key}: remote down");
+            ensure!(!self.inner.exists(key)?, "{key}: overwrite refused");
+            self.inner.put(key, body)
+        }
+        fn delete(&self, key: &str) -> Result<()> {
+            self.inner.delete(key)
+        }
+    }
+
+    #[test]
+    fn nar_a_racing_worker_created_counts_as_uploaded() {
+        let remote = RacingCreateOnly::default();
+        remote.inner.insert("nar/a.nar.zst", b"theirs");
+        put_nar(&remote, "nar/a.nar.zst", b"ours").unwrap();
+        assert_eq!(
+            remote.inner.get("nar/a.nar.zst").unwrap().unwrap(),
+            b"theirs"
+        );
+    }
+
+    #[test]
+    fn failed_nar_put_with_the_nar_still_missing_fails() {
+        let remote = RacingCreateOnly {
+            down: true,
+            ..Default::default()
+        };
+        assert!(put_nar(&remote, "nar/a.nar.zst", b"ours").is_err());
+    }
+
+    #[test]
     fn missing_nar_fails_without_uploading_its_narinfo() {
         let dir = tempfile_dir();
         std::fs::write(dir.join("a.narinfo"), narinfo("a", "nar/a.nar.zst")).unwrap();
@@ -394,6 +477,13 @@ mod tests {
 
         upload_infos(&infos, &remote, |i| encode(i, &nar[..])).unwrap();
         assert_eq!(remote.get(&theirs).unwrap().unwrap(), b"their zstd bytes");
+        // Another path with these bytes already uploaded the same FileHash key.
+        let url = encode(&infos[0], &nar[..]).unwrap().url;
+        let infos =
+            parse_path_info(&json.replace(HASH, "zyxwvsrqpnmlkjihgfdcba9876543210")).unwrap();
+        remote.insert(&url, b"stored first");
+        upload_infos(&infos, &remote, |i| encode(i, &nar[..])).unwrap();
+        assert_eq!(remote.get(&url).unwrap().unwrap(), b"stored first");
         assert_eq!(
             remote.get("nix-cache-info").unwrap().unwrap(),
             b"StoreDir: /nix/store\nPriority: 30\n"

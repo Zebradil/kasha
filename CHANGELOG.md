@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.1](https://github.com/Zebradil/kasha/compare/v0.21.0...v0.21.1) (2026-12-03)
+
+
+### Fixes
+
+* **upload:** skip the PUT of a NAR the remote already holds ([#181](https://github.com/Zebradil/kasha/issues/181)) ([210b230](https://github.com/Zebradil/kasha/commit/210b230afe20bc20a91386e329dea33761cc5fdc))
+
 ## [0.21.0](https://github.com/Zebradil/kasha/compare/v0.20.0...v0.21.0) (2026-12-03)
 
 

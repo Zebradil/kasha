@@ -730,7 +730,7 @@ pub(crate) const STORED: &str = "zstd";
 /// Decoding takes as long at every zstd level; level 3 encodes about 2.5
 /// times faster than 6 for a 5% larger file, and a client may be waiting
 /// (ADR-0012).
-const ZSTD_LEVEL: i32 = 3;
+pub(crate) const ZSTD_LEVEL: i32 = 3;
 
 /// Memory one xz decoder may use. Covers every xz preset (the largest
 /// needs 65 MiB); a source cannot make a worker allocate more with a huge

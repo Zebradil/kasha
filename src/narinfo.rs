@@ -104,16 +104,9 @@ impl NarInfo {
         store_hash_of(&self.store_path)
     }
 
-    /// `NarHash` as raw sha256 bytes; None for any other algorithm or
-    /// encoding than `sha256:` in nix32 or hex.
+    /// `NarHash` as raw sha256 bytes, as `sha256_of` reads it.
     pub fn nar_sha256(&self) -> Option<[u8; 32]> {
-        let h = self.nar_hash.strip_prefix("sha256:")?;
-        let bytes = match h.len() {
-            52 => nix32_decode(h, 32)?,
-            64 => HEXLOWER.decode(h.as_bytes()).ok()?,
-            _ => return None,
-        };
-        bytes.try_into().ok()
+        sha256_of(&self.nar_hash)
     }
 
     /// The string nix signs: `1;<path>;<narHash>;<narSize>;<full-path refs, comma-joined>`.
@@ -267,6 +260,23 @@ fn nix32_decode(s: &str, len: usize) -> Option<Vec<u8>> {
         .decode(reversed.as_bytes())
         .ok()
         .filter(|b| b.len() == len)
+}
+
+/// Raw bytes of a sha256 hash written `sha256:` in nix32 or hex, or as SRI
+/// `sha256-<base64>` (`nix path-info --json`); None for anything else.
+pub fn sha256_of(hash: &str) -> Option<[u8; 32]> {
+    let bytes = if let Some(h) = hash.strip_prefix("sha256:") {
+        match h.len() {
+            52 => nix32_decode(h, 32)?,
+            64 => HEXLOWER.decode(h.as_bytes()).ok()?,
+            _ => return None,
+        }
+    } else {
+        BASE64
+            .decode(hash.strip_prefix("sha256-")?.as_bytes())
+            .ok()?
+    };
+    bytes.try_into().ok()
 }
 
 /// Hash part (first 32 chars of the basename) of a full store path.

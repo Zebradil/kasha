@@ -169,12 +169,21 @@ enum Cmd {
         #[arg(long)]
         to: Option<String>,
     },
-    /// Upload a local binary cache (`nix copy --to file://DIR`) to the remote
-    /// cache, skipping paths it already holds; the push for `auth=gcp` remotes.
+    /// Upload a local binary cache (`nix copy --to file://DIR`) or store paths
+    /// to the remote cache, skipping paths it already holds; the push for
+    /// `auth=gcp` remotes.
     Upload {
         /// Directory `nix copy --to file://…` wrote.
-        #[arg(long)]
-        from: std::path::PathBuf,
+        #[arg(
+            long,
+            required_unless_present = "from_store",
+            conflicts_with = "from_store"
+        )]
+        from: Option<std::path::PathBuf>,
+        /// Store paths to upload from the local Nix store, each without its
+        /// references (which need not be in the remote).
+        #[arg(long, num_args = 1..)]
+        from_store: Vec<String>,
         /// Remote cache as s3://bucket?endpoint=…&region=… (read/write creds).
         #[arg(long, env = "KASHA_REMOTE")]
         to: String,
@@ -458,8 +467,16 @@ fn main() -> Result<()> {
             Ok(())
         }
 
-        Cmd::Upload { from, to } => {
-            upload::upload(&from, &S3Remote::from_url(&to)?)?;
+        Cmd::Upload {
+            from,
+            from_store,
+            to,
+        } => {
+            let remote = S3Remote::from_url(&to)?;
+            match from {
+                Some(dir) => upload::upload(&dir, &remote)?,
+                None => upload::upload_store(&from_store, &remote)?,
+            };
             Ok(())
         }
 

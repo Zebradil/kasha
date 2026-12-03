@@ -30,11 +30,22 @@ pub fn fan_out<T: Sync, R: Send>(
     label: &str,
     f: impl Fn(&T) -> Result<R> + Sync,
 ) -> Result<Vec<R>> {
+    fan_out_n(items, FANOUT, every, label, f)
+}
+
+/// `fan_out` on `workers` workers, for work that holds more than a request.
+pub fn fan_out_n<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    every: usize,
+    label: &str,
+    f: impl Fn(&T) -> Result<R> + Sync,
+) -> Result<Vec<R>> {
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let f = &f;
     std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..FANOUT.min(items.len()))
+        let workers: Vec<_> = (0..workers.max(1).min(items.len()))
             .map(|_| {
                 scope.spawn(|| -> Result<Vec<R>> {
                     let mut out = Vec::new();

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/Zebradil/kasha/compare/v0.20.0...v0.21.0) (2026-12-03)
+
+
+### Features
+
+* **upload:** upload store paths without their references ([#178](https://github.com/Zebradil/kasha/issues/178)) ([459dc3b](https://github.com/Zebradil/kasha/commit/459dc3bc4f6907d375704dc8bf21884f0078ad3a))
+
 ## [0.20.0](https://github.com/Zebradil/kasha/compare/v0.19.0...v0.20.0) (2026-11-30)
 
 

@@ -9,7 +9,7 @@
 # The diff target is the x86_64-linux check build CI runs, so the pre-update build is the one main's
 # CI already left in daddy's store, and the post-update build is the one the PR's CI would otherwise
 # repeat. It is pushed to the kasha box with a manifest under the `update` retention group, as the
-# homelab leg of CI does from main.
+# homelab leg of CI does from main. An updated flake.lock that does not build opens no PR.
 
 name: Update flake.lock
 
@@ -33,7 +33,7 @@ jobs:
       # GITHUB_TOKEN fallback only; the octo-sts token carries its own permissions.
       contents: write
       pull-requests: write
-    uses: zebradil/nix-ci/.github/workflows/update-pr.yaml@f28e0fef23c574c570d8d65d0140e6c1ad524263 # v4.4.2
+    uses: zebradil/nix-ci/.github/workflows/update-pr.yaml@c85d3ec3e507c556e96a854b6bdd3aeeaa3c0571 # v5.0.0
     with:
       # Schedule and dispatch only, so no fork can reach the self-hosted runner. The diff builds
       # go to daddy's store through the pod's NIX_CI_STORE.

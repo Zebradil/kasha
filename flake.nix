@@ -71,7 +71,11 @@
         in
         {
           inherit craneLib cargoArtifacts;
-          kasha = craneLib.buildPackage { inherit src cargoArtifacts cargoVendorDir; };
+          kasha = craneLib.buildPackage {
+            inherit src cargoArtifacts cargoVendorDir;
+            # Tests serve HTTP on localhost, which the darwin sandbox refuses otherwise.
+            __darwinAllowLocalNetworking = true;
+          };
         };
     in
     {

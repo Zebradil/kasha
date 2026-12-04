@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.2](https://github.com/Zebradil/kasha/compare/v0.21.1...v0.21.2) (2026-12-04)
+
+
+### Fixes
+
+* **nix:** allow local networking in the darwin sandbox ([#183](https://github.com/Zebradil/kasha/issues/183)) ([39e79f6](https://github.com/Zebradil/kasha/commit/39e79f6cf5e98d59bf881e3d4b9882c77b2081de))
+
 ## [0.21.1](https://github.com/Zebradil/kasha/compare/v0.21.0...v0.21.1) (2026-12-03)
 
 

@@ -25,6 +25,7 @@ impl Adc {
     pub fn new() -> Result<Self> {
         // The crate is built without its aws-lc-rs default; ureq already ships
         // ring. Err means a provider is installed already, which is fine.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)

@@ -1906,6 +1906,60 @@ Deriver: {hash}-pkg-{c}.drv\n",
     }
 
     #[test]
+    fn lookup_heads_share_the_waiter_cap_and_free_their_slots() {
+        let (up, base) = Upstream::start();
+        let objs = ['a', 'b', 'c', 'd'].map(|c| object(&key(), c, "xz"));
+        for o in &objs[..3] {
+            up.add(o);
+        }
+        up.hold("");
+        let cfg = Config {
+            max_lookups: 2,
+            ..config()
+        };
+        let k = Kasha::pulling(&[&base], cfg);
+        let [a, b, c, d] = &objs;
+        let (tx, rx) = mpsc::channel();
+        for (o, head) in [(a, true), (b, false)] {
+            let (tx, url) = (tx.clone(), format!("{}/{}.narinfo", k.base, o.hash));
+            std::thread::spawn(move || {
+                let resp = if head {
+                    client().head(format!("{url}?lookup=1")).call()
+                } else {
+                    client().get(url).call()
+                };
+                tx.send(resp.unwrap().status().as_u16()).unwrap();
+            });
+        }
+        let pull = k.app.pull.as_ref().unwrap();
+        let waiters = || pull.state.lock().unwrap().lookup_waiters;
+        eventually("a HEAD and a GET lookup to be stuck", || waiters() == 2);
+
+        // Past the cap both kinds are turned away without asking the source.
+        let c_narinfo = format!("{}.narinfo", c.hash);
+        assert_eq!(k.head(&format!("{c_narinfo}?lookup=1")), 404);
+        assert_eq!(k.narinfo(c).0, 404);
+        assert_eq!(up.asked(&format!("GET {c_narinfo}")), 0);
+
+        up.release();
+        for _ in 0..2 {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), 200);
+        }
+        eventually("the slots to be free", || waiters() == 0);
+        // The turned-away path was not remembered as a miss.
+        assert_eq!(k.head(&format!("{c_narinfo}?lookup=1")), 200);
+        assert_eq!(waiters(), 0);
+
+        // A lookup whose source fails frees its slot too.
+        let d_narinfo = format!("{}.narinfo", d.hash);
+        up.broken.lock().unwrap().insert(d_narinfo.clone(), 500);
+        assert_eq!(k.head(&format!("{d_narinfo}?lookup=1")), 404);
+        assert_eq!(up.asked(&format!("GET {d_narinfo}")), 1);
+        assert_eq!(waiters(), 0);
+        k.settle();
+    }
+
+    #[test]
     fn past_the_pending_cap_a_miss_is_404_and_not_remembered() {
         let (up, base) = Upstream::start();
         let (a, b) = (object(&key(), 'a', "xz"), object(&key(), 'b', "xz"));

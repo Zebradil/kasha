@@ -773,6 +773,7 @@ Deriver: {hash}-pkg-{c}.drv\n",
             keys: &keys,
             agent: ureq::Agent::new_with_defaults(),
             misses: Default::default(),
+            alias_pending: Default::default(),
             counters: Box::leak(Box::default()),
             reencode: Some(&r),
         };

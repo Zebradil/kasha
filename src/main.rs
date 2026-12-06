@@ -606,6 +606,7 @@ fn sync_loop(
         keys: &app.keys,
         agent: ureq::Agent::new_with_defaults(),
         misses: Default::default(),
+        alias_pending: Default::default(),
         counters: &app.counters,
         reencode: app.reencode.as_ref(),
     };

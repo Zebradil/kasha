@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::manifest::{Head, Manifest};
+use crate::manifest::{HEAD_BYTES, Head, Manifest};
 use crate::narinfo::store_hash_of;
 use crate::remote::{Remote, fan_out};
 use crate::retention::{Gen, Policy, Verdict, retain, verdicts};
@@ -33,7 +33,6 @@ const PROGRESS_EVERY: usize = 1000;
 
 /// Bytes `ls` reads per manifest; `kasha emit` headers fit with room to
 /// spare, and a longer one costs a full GET, not a wrong answer.
-const HEAD_BYTES: usize = 1024;
 
 #[derive(Debug, Default)]
 pub struct SweepReport {
@@ -45,6 +44,7 @@ pub struct SweepReport {
 fn to_gen(id: String, m: &Manifest) -> Gen {
     Gen {
         id,
+        gen_id: m.gen_id.clone(),
         flake: m.flake.clone(),
         branch: m.branch.clone(),
         attr: m.attr.clone(),
@@ -651,6 +651,7 @@ pub fn remote_ls(remote: &dyn Remote, policy: &Policy, now: SystemTime) -> Resul
     for (key, head) in heads {
         match head {
             Some(h) => gens.push(Gen {
+                gen_id: h.gen_id.clone(),
                 time: h.time().unwrap_or(SystemTime::UNIX_EPOCH),
                 id: key,
                 flake: h.flake,

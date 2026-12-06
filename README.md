@@ -137,12 +137,19 @@ remote cache first and upstreams for the rest, and records misses as gaps (re-pr
 never a failing unit).
 
 Whoever writes a manifest to the remote cache (`kasha emit --to s3://…`, or the box's mirror-up) also copies it to
-`latest/<flake>/<branch>/<attr>.json`, unless that alias already holds a newer generation. A consumer that can only
-GET, such as a host pulling its own system, reads the alias to find the newest generation of an attr:
+`latest/<flake>/<branch>/<attr>.json` with `Cache-Control: no-store`, unless that alias already holds a newer
+generation. A consumer that can only GET, such as a host pulling its own system, reads the alias to find the newest
+generation of an attr. The box serves the same path, computed from the manifests it holds, so LAN readers need not
+reach the remote:
 
 ```sh
-curl -fsS https://cache.example/latest/znix/main/checks.x86_64-linux.host-build.json
+curl -fsS https://box.lan/latest/znix/main/checks.x86_64-linux.host-build.json \
+  || curl -fsS https://cache.example/latest/znix/main/checks.x86_64-linux.host-build.json
 ```
+
+The writer needs list permission on the bucket (`s3:ListBucket`, or `storage.objects.list` on GCS): without it a
+missing alias reads as 403 rather than 404 and the publish fails. Concurrent writers can leave an older generation in
+the alias until a newer one is published. A flake or attr containing `/` gets no alias.
 
 `packages.kasha-cache-push` wraps that whole sequence — resolve a flake attr's build closure, `nix store sign` it,
 `nix copy` it to S3, then emit the manifest — so producers pin the push logic and the manifest format from the same

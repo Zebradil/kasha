@@ -66,12 +66,16 @@ no closure expansion on the box.
 _Avoid_: root manifest (v2, roots-only — dead), index
 
 **Latest alias**:
-A copy of a group's newest generation manifest at `latest/<flake>/<branch>/<attr>.json` in the
-remote cache, written by whichever writer puts the manifest there (`kasha emit` to S3, or the
-box's mirror-up) and never moved back to an older timestamp. Lets a reader that can only GET,
-such as a host pulling its own toplevel, find the newest generation without listing the bucket.
-It sits outside `roots/`, so retention and the remote sweep ignore it; if the group is dropped,
-the alias stays and names paths the cache may no longer hold.
+A copy of a group's newest generation manifest at `latest/<flake>/<branch>/<attr>.json`, so a
+reader that can only GET, such as a host pulling its own toplevel, finds the newest generation
+without listing the bucket. In the remote cache it is an object written by whichever writer puts
+the manifest there (`kasha emit` to S3, or the box's mirror-up), with `Cache-Control: no-store`;
+a writer skips it when the alias already holds a newer generation, ordered by timestamp then gen
+id, as retention orders them. Concurrent writers can still leave an older generation in it, until
+a generation newer than every one of them is published. The box answers the same path from its
+own manifests. Groups whose flake or attr holds a slash get no alias, so a key names one group
+only. It sits outside `roots/`, so retention and the remote sweep ignore it; if the group is
+dropped, the alias stays and names paths the cache may no longer hold.
 _Avoid_: pointer, latest manifest
 
 **kasha-cache-push**:

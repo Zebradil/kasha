@@ -91,6 +91,7 @@ fn route_label(path: &str) -> &'static str {
         _ if path.ends_with(".narinfo") => "narinfo",
         _ if path.starts_with("nar/") => "nar",
         _ if path.starts_with("roots/") => "manifest",
+        _ if path.starts_with("latest/") => "latest",
         _ => "other",
     }
 }
@@ -562,7 +563,8 @@ fn respond_get(app: &App, req: Request, path: &str) {
             Ok(f) => {
                 // A read is a use, which eviction goes by; a manifest is not
                 // a path.
-                if app.lru.is_some() && !path.starts_with("roots/") {
+                if app.lru.is_some() && !path.starts_with("roots/") && !path.starts_with("latest/")
+                {
                     crate::store::mark_used(&f);
                 }
                 let len = f.metadata().map_or(0, |m| m.len());
@@ -1080,6 +1082,14 @@ fn object_path(store: &Store, path: &str) -> Option<std::path::PathBuf> {
         let gen_id = file.strip_suffix(".json")?;
         return store.manifest_path(flake, gen_id).ok();
     }
+    // latest/<flake>/<branch>/<attr>.json; a branch may hold slashes, an
+    // attr does not.
+    if let Some(rest) = path.strip_prefix("latest/") {
+        let (flake, rest) = rest.split_once('/')?;
+        let (branch, file) = rest.rsplit_once('/')?;
+        let attr = file.strip_suffix(".json")?;
+        return store.latest_manifest(flake, branch, attr).ok().flatten();
+    }
     None
 }
 
@@ -1234,6 +1244,7 @@ References: \n";
             ("abc.narinfo", "narinfo"),
             ("nar/x.nar.zst", "nar"),
             ("roots/f/g.json", "manifest"),
+            ("latest/f/main/a.json", "latest"),
             ("metrics", "metrics"),
             ("anything/else", "other"),
         ] {
@@ -1250,6 +1261,45 @@ References: \n";
         assert!(!lookup_requested("/a.narinfo?lookup=0"));
         assert!(!lookup_requested("/a.narinfo?lookup"));
         assert!(!lookup_requested("/lookup=1.narinfo"));
+    }
+
+    #[test]
+    fn latest_route_serves_the_newest_manifest_of_the_group() {
+        let dir = std::env::temp_dir().join(format!("kasha-latest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        for (gen_id, branch, ts) in [
+            ("g1", "feat/x", "2026-08-20T10:00:00Z"),
+            ("g2", "feat/x", "2026-08-21T10:00:00Z"),
+            ("g3", "main", "2026-08-22T10:00:00Z"),
+        ] {
+            let m = crate::manifest::Manifest {
+                version: 3,
+                flake: "znix".into(),
+                gen_id: gen_id.into(),
+                branch: branch.into(),
+                attr: "checks.x86_64-linux.a".into(),
+                timestamp: ts.into(),
+                closure: vec!["/nix/store/v4f0jj9sz97ckskvacf40llz4nfr19jf-hello-2.12.3".into()],
+            };
+            store
+                .put_manifest(&m, &serde_json::to_vec(&m).unwrap())
+                .unwrap();
+        }
+        let name = |p: &str| {
+            object_path(&store, p).map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+        };
+        assert_eq!(
+            name("latest/znix/feat/x/checks.x86_64-linux.a.json").as_deref(),
+            Some("g2.json")
+        );
+        assert_eq!(
+            name("latest/znix/main/checks.x86_64-linux.a.json").as_deref(),
+            Some("g3.json")
+        );
+        assert_eq!(name("latest/znix/main/other.json"), None);
+        assert_eq!(name("latest/znix.json"), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

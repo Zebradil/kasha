@@ -37,7 +37,15 @@ pub struct Mirror<'a> {
     pub counters: &'a Counters,
     /// Re-encodes a path before mirror-up uploads it; None when off.
     pub reencode: Option<&'a crate::reencode::Reencoder>,
+    /// Latest-alias writes that failed after their generation was mirrored,
+    /// by alias group, newest manifest only; retried each mirror-up.
+    // shortcut: in memory, so a restart forgets them until the group's next
+    // generation; persist them if a stale alias after a restart ever matters.
+    pub alias_pending: RefCell<HashMap<AliasGroup, (Manifest, Vec<u8>)>>,
 }
+
+/// (flake, branch, attr).
+type AliasGroup = (String, String, String);
 
 const MISS_RETRY: Duration = Duration::from_secs(3600);
 
@@ -229,6 +237,15 @@ impl Mirror<'_> {
 
     /// Returns the number of still-pending local-origin generations.
     pub fn up(&self) -> Result<usize> {
+        let retry: Vec<_> = self
+            .alias_pending
+            .borrow_mut()
+            .drain()
+            .map(|(_, v)| v)
+            .collect();
+        for (m, raw) in retry {
+            self.publish_alias(&m, &raw);
+        }
         let mut pending = 0;
         for (flake, gen_id, path) in self.store.manifest_files()? {
             if !self.store.is_local_origin(&flake, &gen_id)
@@ -291,11 +308,29 @@ impl Mirror<'_> {
         // Manifest last: readers/GC only see complete generations.
         self.remote
             .put(&manifest_key(&m.flake, &m.gen_id), manifest_raw)?;
-        crate::manifest::publish_latest(self.remote, m, manifest_raw)?;
         self.store
             .mark_mirrored(&m.flake, &m.gen_id, manifest_raw)?;
         tracing::info!(flake = m.flake, gen = m.gen_id, "generation mirrored up");
+        // After the mark: a failing alias must not keep the generation
+        // unmirrored, which would re-upload it and pin its closure in box GC.
+        self.publish_alias(m, manifest_raw);
         Ok(())
+    }
+
+    fn publish_alias(&self, m: &Manifest, raw: &[u8]) {
+        let Err(e) = crate::manifest::publish_latest(self.remote, m, raw) else {
+            return;
+        };
+        tracing::warn!(flake = m.flake, gen = m.gen_id, error = %e, "latest alias deferred");
+        let group = (m.flake.clone(), m.branch.clone(), m.attr.clone());
+        let mut pending = self.alias_pending.borrow_mut();
+        let newer = |(old, _): &(Manifest, Vec<u8>)| {
+            let (a, b) = (old.time().ok(), m.time().ok());
+            (a, old.gen_id.as_str()) > (b, m.gen_id.as_str())
+        };
+        if !pending.get(&group).is_some_and(newer) {
+            pending.insert(group, (m.clone(), raw.to_vec()));
+        }
     }
 }
 
@@ -406,7 +441,7 @@ References: \n"
         d
     }
 
-    fn mirror<'a>(store: &'a Store, remote: &'a FakeRemote, keys: &'a [PubKey]) -> Mirror<'a> {
+    fn mirror<'a>(store: &'a Store, remote: &'a dyn Remote, keys: &'a [PubKey]) -> Mirror<'a> {
         Mirror {
             store,
             remote,
@@ -414,6 +449,7 @@ References: \n"
             keys,
             agent: ureq::Agent::new_with_defaults(),
             misses: Default::default(),
+            alias_pending: Default::default(),
             counters: Box::leak(Box::default()),
             reencode: None,
         }
@@ -702,6 +738,74 @@ References: \n"
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A remote whose alias writes fail while `fail` is set.
+    struct AliasDown<'a> {
+        inner: &'a FakeRemote,
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    impl Remote for AliasDown<'_> {
+        fn list(&self, p: &str) -> Result<Vec<(String, SystemTime)>> {
+            self.inner.list(p)
+        }
+        fn get(&self, k: &str) -> Result<Option<Vec<u8>>> {
+            self.inner.get(k)
+        }
+        fn get_stream(&self, k: &str) -> Result<Option<Box<dyn Read + '_>>> {
+            self.inner.get_stream(k)
+        }
+        fn exists(&self, k: &str) -> Result<bool> {
+            self.inner.exists(k)
+        }
+        fn put(&self, k: &str, b: &[u8]) -> Result<()> {
+            self.inner.put(k, b)
+        }
+        fn put_no_store(&self, k: &str, b: &[u8]) -> Result<()> {
+            anyhow::ensure!(!self.fail.load(Ordering::Relaxed), "alias write refused");
+            self.inner.put(k, b)
+        }
+        fn delete(&self, k: &str) -> Result<()> {
+            self.inner.delete(k)
+        }
+    }
+
+    #[test]
+    fn alias_failure_still_marks_mirrored_and_retries() {
+        let (sk, pk) = keypair();
+        let keys = [pk];
+        let dir = tmp();
+        let store = Store::open(&dir).unwrap();
+        let fake = FakeRemote::default();
+        let remote = AliasDown {
+            inner: &fake,
+            fail: std::sync::atomic::AtomicBool::new(true),
+        };
+        let (h, i, n) = object(&sk, 'a', "pkg-a");
+        store.put_nar(&format!("{h}.nar.xz"), &n[..]).unwrap();
+        store
+            .put_narinfo(&NarInfo::parse(&i).unwrap(), i.as_bytes())
+            .unwrap();
+        let mbytes = manifest("local-1-x", "main", &[&format!("/nix/store/{h}-pkg-a")]);
+        store
+            .put_manifest(&Manifest::parse(&mbytes).unwrap(), &mbytes)
+            .unwrap();
+        store.mark_local_origin("znix", "local-1-x").unwrap();
+        let m = mirror(&store, &remote, &keys);
+
+        assert_eq!(m.up().unwrap(), 0);
+        assert!(store.is_mirrored("znix", "local-1-x"));
+        assert!(!fake.exists("latest/znix/main/x.json").unwrap());
+
+        remote.fail.store(false, Ordering::Relaxed);
+        assert_eq!(m.up().unwrap(), 0);
+        assert_eq!(
+            fake.get("latest/znix/main/x.json").unwrap().unwrap(),
+            mbytes
+        );
+        assert!(m.alias_pending.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn up_defers_incomplete_local_push() {
         let (_, pk) = keypair();
@@ -774,6 +878,7 @@ References: \n"
             keys: &keys,
             agent: ureq::Agent::new_with_defaults(),
             misses: Default::default(),
+            alias_pending: Default::default(),
             counters: Box::leak(Box::default()),
             reencode: None,
         };

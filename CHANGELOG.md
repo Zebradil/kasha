@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.0](https://github.com/Zebradil/kasha/compare/v0.22.0...v0.23.0) (2026-12-06)
+
+
+### Features
+
+* **manifest:** publish a per-group latest alias ([#190](https://github.com/Zebradil/kasha/issues/190)) ([02d4d53](https://github.com/Zebradil/kasha/commit/02d4d5301af421d0a610850bf6b911007a4196dd))
+
 ## [0.22.0](https://github.com/Zebradil/kasha/compare/v0.21.2...v0.22.0) (2026-12-06)
 
 

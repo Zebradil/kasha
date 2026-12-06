@@ -69,7 +69,8 @@ fetch what it lacks instead of answering `404`. With `KASHA_PULL_THROUGH=true`, 
 hold is looked up on the remote cache, then on each of `KASHA_UPSTREAMS`. The box answers the narinfo at once, downloads
 the NAR in the background, checks it against `NarHash` and `NarSize`, and stores both, the NAR as zstd whatever the
 source's encoding. Later consumers read the path from the box. It works without `KASHA_REMOTE`, and it needs each
-upstream's public key in `KASHA_TRUSTED_KEYS`.
+upstream's public key in `KASHA_TRUSTED_KEYS`. `HEAD <hash>.narinfo?lookup=1` asks the same sources without downloading
+anything, for clients that only check whether a path is available (ADR-0018).
 
 | Variable                            | Meaning                                                                      | Default |
 | ----------------------------------- | ---------------------------------------------------------------------------- | ------- |

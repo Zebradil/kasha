@@ -773,6 +773,7 @@ Deriver: {hash}-pkg-{c}.drv\n",
             keys: &keys,
             agent: ureq::Agent::new_with_defaults(),
             misses: Default::default(),
+            alias_pending: Default::default(),
             counters: Box::leak(Box::default()),
             reencode: Some(&r),
         };
@@ -784,6 +785,7 @@ Deriver: {hash}-pkg-{c}.drv\n",
             format!("{}.narinfo", bad.hash),
             format!("nar/{}", bad.file),
             "roots/znix/local-1-x.json".to_string(),
+            "latest/znix/main/x.json".to_string(),
         ];
         expected.sort();
         assert_eq!(remote.keys(), expected);

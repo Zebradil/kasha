@@ -59,6 +59,15 @@ inputs:
       only need to override it for something like a fan-out over multiple attrs in one job.
     required: false
     default: ''
+  timestamp:
+    description: >
+      Manifest timestamp, RFC 3339 UTC (`2026-01-02T03:04:05Z`). Defaults to the committer time of
+      GITHUB_SHA in the caller's checkout, not the time of publishing: a re-run of an old commit's
+      workflow then keeps that commit's place in the generation order, so it can neither take over
+      the group's latest alias nor look newer to a host pulling from it. Falls back to now, with a
+      warning, when the commit is not in a checkout at GITHUB_WORKSPACE.
+    required: false
+    default: ''
   s3-url:
     description: >
       Where the manifest is published: an S3 URL the manifest JSON is PUT to (e.g.
@@ -101,6 +110,9 @@ outputs:
   manifest-key:
     description: The object key the manifest was published under (roots/<flake>/<gen>.json).
     value: ${{ steps.provenance.outputs.manifest-key }}
+  timestamp:
+    description: The manifest timestamp actually used (the input, or the resolved default).
+    value: ${{ steps.provenance.outputs.timestamp }}
 
 runs:
   using: composite
@@ -111,6 +123,7 @@ runs:
       env:
         BRANCH_IN: ${{ inputs.branch }}
         GEN_IN: ${{ inputs.gen }}
+        TIMESTAMP_IN: ${{ inputs.timestamp }}
         FLAKE: ${{ inputs.flake }}
         ATTR: ${{ inputs.attr }}
       run: |
@@ -134,10 +147,18 @@ runs:
         # `git rev-parse --short` length the equivalent znix code used.
         [[ -z "$gen" ]] && gen="${branch}-${GITHUB_SHA:0:7}-$(sanitize "$ATTR")"
 
+        timestamp="$TIMESTAMP_IN"
+        if [[ -z "$timestamp" ]] && ! timestamp="$(TZ=UTC0 git -C "$GITHUB_WORKSPACE" show -s \
+          --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd "$GITHUB_SHA" 2>/dev/null)"; then
+          timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "::warning::commit $GITHUB_SHA not in a checkout at GITHUB_WORKSPACE; manifest stamped with the publish time"
+        fi
+
         {
           echo "branch=$branch"
           echo "gen=$gen"
           echo "manifest-key=roots/${FLAKE}/${gen}.json"
+          echo "timestamp=$timestamp"
         } >> "$GITHUB_OUTPUT"
 
     - name: Build kasha
@@ -182,6 +203,7 @@ runs:
         FLAKE: ${{ inputs.flake }}
         GEN: ${{ steps.provenance.outputs.gen }}
         BRANCH: ${{ steps.provenance.outputs.branch }}
+        TIMESTAMP: ${{ steps.provenance.outputs.timestamp }}
         ATTR: ${{ inputs.attr }}
         S3_URL: ${{ inputs.s3-url }}
         AWS_ACCESS_KEY_ID: ${{ inputs.aws-access-key-id }}
@@ -195,5 +217,5 @@ runs:
         # under /nix/store) before publishing — no pre-processing needed here.
         "$KASHA_BIN" emit \
           --flake "$FLAKE" --gen "$GEN" --branch "$BRANCH" --attr "$ATTR" \
-          --to "$S3_URL" \
+          --timestamp "$TIMESTAMP" --to "$S3_URL" \
           < "$PATHS_FILE"

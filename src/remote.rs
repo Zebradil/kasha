@@ -92,6 +92,12 @@ pub trait Remote: Send + Sync {
     fn get_stream(&self, key: &str) -> Result<Option<Box<dyn std::io::Read + '_>>>;
     fn exists(&self, key: &str) -> Result<bool>;
     fn put(&self, key: &str, body: &[u8]) -> Result<()>;
+    /// `put` for an object that is overwritten in place (the latest alias):
+    /// `Cache-Control: no-store`, or a public bucket's default max-age (an
+    /// hour on GCS) serves the old copy after an update.
+    fn put_no_store(&self, key: &str, body: &[u8]) -> Result<()> {
+        self.put(key, body)
+    }
     fn delete(&self, key: &str) -> Result<()>;
     /// Delete many keys. One round trip per key by default; S3 overrides it
     /// with batched `DeleteObjects`.
@@ -222,6 +228,26 @@ impl S3Remote {
             let url = bucket.get_object(auth.creds(), key).sign(SIGN_TTL);
             Ok((url.into(), auth.header()?))
         }
+    }
+}
+
+impl S3Remote {
+    fn put_with(&self, key: &str, body: &[u8], cache_control: Option<&str>) -> Result<()> {
+        let url = self
+            .bucket
+            .put_object(self.auth.creds(), key)
+            .sign(SIGN_TTL);
+        let auth = self.auth.header()?;
+        with_retry("PUT", key, || {
+            let mut req = authorize(self.agent.put(url.as_str()), &auth);
+            // Presigned URLs sign only `host`, so an unsigned header is fine.
+            if let Some(cc) = cache_control {
+                req = req.header("cache-control", cc);
+            }
+            req.send(body)
+        })
+        .with_context(|| format!("PUT {key}"))?;
+        Ok(())
     }
 }
 
@@ -382,16 +408,11 @@ impl Remote for S3Remote {
     }
 
     fn put(&self, key: &str, body: &[u8]) -> Result<()> {
-        let url = self
-            .bucket
-            .put_object(self.auth.creds(), key)
-            .sign(SIGN_TTL);
-        let auth = self.auth.header()?;
-        with_retry("PUT", key, || {
-            authorize(self.agent.put(url.as_str()), &auth).send(body)
-        })
-        .with_context(|| format!("PUT {key}"))?;
-        Ok(())
+        self.put_with(key, body, None)
+    }
+
+    fn put_no_store(&self, key: &str, body: &[u8]) -> Result<()> {
+        self.put_with(key, body, Some("no-store"))
     }
 
     fn delete(&self, key: &str) -> Result<()> {

@@ -63,6 +63,9 @@ impl Policy {
 pub struct Gen {
     /// Opaque handle returned for retained gens (e.g. object key or path).
     pub id: String,
+    /// Breaks timestamp ties, the same way the latest alias does
+    /// (`manifest::rank`), so GC never drops the generation the alias names.
+    pub gen_id: String,
     pub flake: String,
     pub branch: String,
     pub attr: String,
@@ -105,7 +108,10 @@ pub fn verdicts(gens: &[Gen], policy: &Policy, now: SystemTime) -> Vec<Verdict> 
         } else {
             policy.other
         };
-        group.sort_by_key(|&i| std::cmp::Reverse(gens[i].time));
+        group.sort_by(|&a, &b| {
+            let rank = |i: usize| crate::manifest::rank(gens[i].time, &gens[i].gen_id);
+            rank(b).cmp(&rank(a))
+        });
         let newest = gens[group[0]].time;
         let lead = tier_newest[&(flake, branch == "main")]
             .duration_since(newest)
@@ -164,6 +170,7 @@ mod tests {
     fn mk(id: &str, branch: &str, attr: &str, days_ago: u64, now: SystemTime) -> Gen {
         Gen {
             id: id.into(),
+            gen_id: id.into(),
             flake: "znix".into(),
             branch: branch.into(),
             attr: attr.into(),
@@ -208,6 +215,20 @@ mod tests {
         ];
         let keep = retain(&gens, &Policy::remote(), now);
         assert_eq!(keep, ["new", "mid"].iter().map(|s| s.to_string()).collect());
+    }
+
+    #[test]
+    fn same_second_ties_keep_the_greater_gen_id() {
+        let now = SystemTime::now();
+        // Listed in either order, the kept one is the one an alias names.
+        for order in [["b", "a"], ["a", "b"]] {
+            let gens: Vec<_> = order
+                .iter()
+                .map(|id| mk(id, "feat", "a", 30, now))
+                .collect();
+            let keep = retain(&gens, &Policy::remote(), now);
+            assert_eq!(keep, ["b"].iter().map(|s| s.to_string()).collect());
+        }
     }
 
     #[test]

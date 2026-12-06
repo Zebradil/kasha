@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
 use crate::narinfo::STORE_DIR;
+use crate::remote::Remote;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -59,6 +60,71 @@ impl Manifest {
             .with_context(|| format!("manifest timestamp {:?}", self.timestamp))
     }
 }
+
+/// Key of the latest alias of a (flake, branch, attr) group: a copy of its
+/// newest manifest at a name readers can know in advance, since an HTTP
+/// cache cannot be listed. It lives outside `roots/` so retention and the
+/// remote sweep never read it as a generation.
+///
+/// `None` for a group that gets no alias: see `alias_group_ok`.
+pub fn latest_key(flake: &str, branch: &str, attr: &str) -> Option<String> {
+    alias_group_ok(flake, branch, attr).then(|| format!("latest/{flake}/{branch}/{attr}.json"))
+}
+
+/// Whether a group's alias key names that group alone. Only the branch may
+/// hold slashes, so a key splits back one way: flake up to the first slash,
+/// attr after the last. No segment may be empty, `.` or `..`, which URL and
+/// object-key normalization (rusty-s3 included) would fold into another key.
+pub fn alias_group_ok(flake: &str, branch: &str, attr: &str) -> bool {
+    let plain = |s: &str| !s.is_empty() && s != "." && s != "..";
+    plain(flake)
+        && plain(attr)
+        && !flake.contains('/')
+        && !attr.contains('/')
+        && branch.split('/').all(plain)
+}
+
+/// Where a generation stands within its group, newest greatest: timestamp,
+/// then gen id, since `kasha emit` stamps whole seconds. Retention breaks
+/// ties the same way, so it never drops the generation an alias names.
+pub fn rank(time: SystemTime, gen_id: &str) -> (SystemTime, &str) {
+    (time, gen_id)
+}
+
+/// Point the group's latest alias at `m` (its bytes `raw`), unless the alias
+/// already holds a newer generation: CI runs can finish out of order.
+///
+/// A writer needs list permission on the bucket (`s3:ListBucket`,
+/// `storage.objects.list`): without it, S3 and GCS answer 403 instead of 404
+/// for an alias that does not exist yet, and the publish fails.
+// shortcut: read-then-write, so concurrent writers can leave an older
+// generation in the alias until a generation newer than every racer is
+// published. Upgrade to a conditional PUT (If-Match) if that ever matters.
+pub fn publish_latest(remote: &dyn Remote, m: &Manifest, raw: &[u8]) -> Result<()> {
+    let Some(key) = latest_key(&m.flake, &m.branch, &m.attr) else {
+        tracing::warn!(
+            flake = m.flake,
+            attr = m.attr,
+            branch = m.branch,
+            "no latest alias: group has a slash in flake or attr, or an empty or dot segment"
+        );
+        return Ok(());
+    };
+    let current = remote
+        .get(&key)
+        .with_context(|| format!("reading {key} (a 403 here usually means no list permission)"))?
+        .and_then(|b| Manifest::parse(&b).ok());
+    if let Some(cur) = current
+        && rank(cur.time()?, &cur.gen_id) > rank(m.time()?, &m.gen_id)
+    {
+        return Ok(());
+    }
+    remote.put_no_store(&key, raw)
+}
+
+/// Bytes read to get a manifest's `Head`: enough for every field but
+/// `closure` with room to spare.
+pub const HEAD_BYTES: usize = 1024;
 
 /// A manifest's fields minus `closure`, which is nearly all of its bytes.
 #[derive(Debug, Deserialize)]
@@ -141,6 +207,57 @@ mod tests {
         let mut v2 = base();
         v2.version = 2;
         assert!(Head::from_prefix(&serde_json::to_vec(&v2).unwrap()).is_none());
+    }
+
+    #[test]
+    fn latest_alias_only_moves_forward() {
+        let remote = crate::remote::fake::FakeRemote::default();
+        let at = |ts: &str, gen_id: &str| {
+            let mut m = base();
+            m.gen_id = gen_id.into();
+            m.timestamp = ts.into();
+            (serde_json::to_vec(&m).unwrap(), m)
+        };
+        let key = "latest/znix/main/checks.x86_64-linux.foo.json";
+        let (new, m_new) = at("2026-08-21T10:00:00Z", "main-2");
+        publish_latest(&remote, &m_new, &new).unwrap();
+        assert_eq!(remote.get(key).unwrap().unwrap(), new);
+
+        // Same second: the greater gen id wins, as in retention.
+        let (tie, m_tie) = at("2026-08-21T10:00:00Z", "main-1");
+        publish_latest(&remote, &m_tie, &tie).unwrap();
+        assert_eq!(remote.get(key).unwrap().unwrap(), new);
+
+        let (old, m_old) = at("2026-08-20T10:00:00Z", "main-0");
+        publish_latest(&remote, &m_old, &old).unwrap();
+        assert_eq!(remote.get(key).unwrap().unwrap(), new);
+
+        // A garbled alias is replaced, not trusted.
+        remote.insert(key, b"{}");
+        publish_latest(&remote, &m_old, &old).unwrap();
+        assert_eq!(remote.get(key).unwrap().unwrap(), old);
+
+        // (feature/foo, host) and (feature, foo/host) would share a key.
+        let mut slashed = base();
+        slashed.branch = "feature".into();
+        slashed.attr = "foo/host".into();
+        publish_latest(&remote, &slashed, &serde_json::to_vec(&slashed).unwrap()).unwrap();
+        assert!(
+            !remote
+                .keys()
+                .iter()
+                .any(|k| k.starts_with("latest/znix/feature"))
+        );
+        assert_eq!(
+            latest_key("znix", "feature/foo", "host").as_deref(),
+            Some("latest/znix/feature/foo/host.json")
+        );
+        // Normalization would fold these into other groups' keys.
+        for branch in ["a/./b", "a/../b", "a//b", "..", "a/"] {
+            assert_eq!(latest_key("znix", branch, "host"), None, "{branch}");
+        }
+        assert_eq!(latest_key("..", "main", "host"), None);
+        assert_eq!(latest_key("znix", "main", "."), None);
     }
 
     #[test]

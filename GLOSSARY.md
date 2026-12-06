@@ -65,6 +65,15 @@ by listing the `roots/` prefix; mirroring is a dumb fetch of the listed paths â€
 no closure expansion on the box.
 _Avoid_: root manifest (v2, roots-only â€” dead), index
 
+**Latest alias**:
+A copy of a group's newest generation manifest at `latest/<flake>/<branch>/<attr>.json` in the
+remote cache, written by whichever writer puts the manifest there (`kasha emit` to S3, or the
+box's mirror-up) and never moved back to an older timestamp. Lets a reader that can only GET,
+such as a host pulling its own toplevel, find the newest generation without listing the bucket.
+It sits outside `roots/`, so retention and the remote sweep ignore it; if the group is dropped,
+the alias stays and names paths the cache may no longer hold.
+_Avoid_: pointer, latest manifest
+
 **kasha-cache-push**:
 The producer-side script kasha ships (`packages.kasha-cache-push`,
 `scripts/cache-push.sh`):

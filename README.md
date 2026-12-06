@@ -136,6 +136,14 @@ The box discovers new manifests under `roots/<flake>/`, fetches the paths its re
 remote cache first and upstreams for the rest, and records misses as gaps (re-probed each cycle, reported in `/status` —
 never a failing unit).
 
+Whoever writes a manifest to the remote cache (`kasha emit --to s3://…`, or the box's mirror-up) also copies it to
+`latest/<flake>/<branch>/<attr>.json`, unless that alias already holds a newer generation. A consumer that can only
+GET, such as a host pulling its own system, reads the alias to find the newest generation of an attr:
+
+```sh
+curl -fsS https://cache.example/latest/znix/main/checks.x86_64-linux.host-build.json
+```
+
 `packages.kasha-cache-push` wraps that whole sequence — resolve a flake attr's build closure, `nix store sign` it,
 `nix copy` it to S3, then emit the manifest — so producers pin the push logic and the manifest format from the same
 flake input instead of vendoring a copy that drifts:

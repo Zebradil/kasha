@@ -291,6 +291,7 @@ impl Mirror<'_> {
         // Manifest last: readers/GC only see complete generations.
         self.remote
             .put(&manifest_key(&m.flake, &m.gen_id), manifest_raw)?;
+        crate::manifest::publish_latest(self.remote, m, manifest_raw)?;
         self.store
             .mark_mirrored(&m.flake, &m.gen_id, manifest_raw)?;
         tracing::info!(flake = m.flake, gen = m.gen_id, "generation mirrored up");
@@ -636,6 +637,7 @@ References: \n"
             remote.keys(),
             vec![
                 format!("{ha}.narinfo"),
+                "latest/znix/feature/x.json".to_string(),
                 format!("nar/{ha}.nar.xz"),
                 "roots/znix/local-1-x.json".to_string(),
             ]
@@ -691,6 +693,10 @@ References: \n"
         );
         assert_eq!(
             remote.get("roots/znix/local-3-x.json").unwrap().unwrap(),
+            full
+        );
+        assert_eq!(
+            remote.get("latest/znix/feature/x.json").unwrap().unwrap(),
             full
         );
         let _ = std::fs::remove_dir_all(dir);

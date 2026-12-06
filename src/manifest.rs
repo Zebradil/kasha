@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
 use crate::narinfo::STORE_DIR;
+use crate::remote::Remote;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -58,6 +59,30 @@ impl Manifest {
         humantime::parse_rfc3339(&self.timestamp)
             .with_context(|| format!("manifest timestamp {:?}", self.timestamp))
     }
+}
+
+/// Key of the latest alias of a (flake, branch, attr) group: a copy of its
+/// newest manifest at a name readers can know in advance, since an HTTP
+/// cache cannot be listed. It lives outside `roots/` so retention and the
+/// remote sweep never read it as a generation.
+pub fn latest_key(m: &Manifest) -> String {
+    format!("latest/{}/{}/{}.json", m.flake, m.branch, m.attr)
+}
+
+/// Point the group's latest alias at `m` (its bytes `raw`), unless the alias
+/// already holds a newer generation: CI runs can finish out of order.
+// shortcut: read-then-write, so two writers racing can leave the older one;
+// the group's next publish corrects it. Upgrade to a conditional PUT
+// (If-Match) if that ever matters.
+pub fn publish_latest(remote: &dyn Remote, m: &Manifest, raw: &[u8]) -> Result<()> {
+    let key = latest_key(m);
+    let current = remote.get(&key)?.and_then(|b| Manifest::parse(&b).ok());
+    if let Some(cur) = current
+        && cur.time()? > m.time()?
+    {
+        return Ok(());
+    }
+    remote.put(&key, raw)
 }
 
 /// A manifest's fields minus `closure`, which is nearly all of its bytes.
@@ -141,6 +166,30 @@ mod tests {
         let mut v2 = base();
         v2.version = 2;
         assert!(Head::from_prefix(&serde_json::to_vec(&v2).unwrap()).is_none());
+    }
+
+    #[test]
+    fn latest_alias_only_moves_forward() {
+        let remote = crate::remote::fake::FakeRemote::default();
+        let at = |ts: &str| {
+            let mut m = base();
+            m.gen_id = format!("main-{ts}");
+            m.timestamp = ts.into();
+            (serde_json::to_vec(&m).unwrap(), m)
+        };
+        let key = "latest/znix/main/checks.x86_64-linux.foo.json";
+        let (new, m_new) = at("2026-08-21T10:00:00Z");
+        publish_latest(&remote, &m_new, &new).unwrap();
+        assert_eq!(remote.get(key).unwrap().unwrap(), new);
+
+        let (old, m_old) = at("2026-08-20T10:00:00Z");
+        publish_latest(&remote, &m_old, &old).unwrap();
+        assert_eq!(remote.get(key).unwrap().unwrap(), new);
+
+        // A garbled alias is replaced, not trusted.
+        remote.insert(key, b"{}");
+        publish_latest(&remote, &m_old, &old).unwrap();
+        assert_eq!(remote.get(key).unwrap().unwrap(), old);
     }
 
     #[test]

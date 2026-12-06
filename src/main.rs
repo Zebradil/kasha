@@ -449,7 +449,9 @@ fn main() -> Result<()> {
             match to.as_deref() {
                 None => {}
                 Some(url) if url.starts_with("s3://") => {
-                    S3Remote::from_url(url)?.put(&key, &bytes)?;
+                    let remote = S3Remote::from_url(url)?;
+                    remote.put(&key, &bytes)?;
+                    manifest::publish_latest(&remote, &m, &bytes)?;
                     tracing::info!(key, "manifest published to remote cache");
                 }
                 Some(url) if url.starts_with("http") => {

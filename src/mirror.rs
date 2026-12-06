@@ -244,7 +244,24 @@ impl Mirror<'_> {
             .map(|(_, v)| v)
             .collect();
         for (m, raw) in retry {
-            self.publish_alias(&m, &raw);
+            // Only while the remote still holds exactly these bytes as the
+            // generation: a later re-push under the same gen id, or its
+            // removal, makes them obsolete, and restoring them would point
+            // the alias at a closure retention may no longer keep.
+            match self.remote.get(&manifest_key(&m.flake, &m.gen_id)) {
+                Ok(Some(current)) if current == raw => self.publish_alias(&m, &raw),
+                Ok(_) => {
+                    tracing::info!(flake = m.flake, gen = m.gen_id, "latest alias retry dropped: manifest changed")
+                }
+                Err(e) => {
+                    tracing::warn!(flake = m.flake, gen = m.gen_id, error = %e, "latest alias retry deferred");
+                    let group = (m.flake.clone(), m.branch.clone(), m.attr.clone());
+                    self.alias_pending
+                        .borrow_mut()
+                        .entry(group)
+                        .or_insert((m, raw));
+                }
+            }
         }
         let mut pending = 0;
         for (flake, gen_id, path) in self.store.manifest_files()? {
@@ -802,6 +819,41 @@ References: \n"
             fake.get("latest/znix/main/x.json").unwrap().unwrap(),
             mbytes
         );
+        assert!(m.alias_pending.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn alias_retry_drops_bytes_the_remote_no_longer_holds() {
+        let (sk, pk) = keypair();
+        let keys = [pk];
+        let dir = tmp();
+        let store = Store::open(&dir).unwrap();
+        let fake = FakeRemote::default();
+        let remote = AliasDown {
+            inner: &fake,
+            fail: std::sync::atomic::AtomicBool::new(true),
+        };
+        let (h, i, n) = object(&sk, 'a', "pkg-a");
+        store.put_nar(&format!("{h}.nar.xz"), &n[..]).unwrap();
+        store
+            .put_narinfo(&NarInfo::parse(&i).unwrap(), i.as_bytes())
+            .unwrap();
+        let old = manifest("local-1-x", "main", &[&format!("/nix/store/{h}-pkg-a")]);
+        store
+            .put_manifest(&Manifest::parse(&old).unwrap(), &old)
+            .unwrap();
+        store.mark_local_origin("znix", "local-1-x").unwrap();
+        let m = mirror(&store, &remote, &keys);
+        assert_eq!(m.up().unwrap(), 0);
+        assert_eq!(m.alias_pending.borrow().len(), 1);
+
+        // The generation is re-pushed (same id and second) with other bytes.
+        let newer = format!("{} ", String::from_utf8(old.clone()).unwrap()).into_bytes();
+        fake.insert("roots/znix/local-1-x.json", &newer);
+        remote.fail.store(false, Ordering::Relaxed);
+        assert_eq!(m.up().unwrap(), 0);
+        assert!(!fake.exists("latest/znix/main/x.json").unwrap());
         assert!(m.alias_pending.borrow().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }

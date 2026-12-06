@@ -139,8 +139,9 @@ never a failing unit).
 Whoever writes a manifest to the remote cache (`kasha emit --to s3://…`, or the box's mirror-up) also copies it to
 `latest/<flake>/<branch>/<attr>.json` with `Cache-Control: no-store`, unless that alias already holds a newer
 generation. A consumer that can only GET, such as a host pulling its own system, reads the alias to find the newest
-generation of an attr. The box serves the same path, computed from the manifests it holds, so LAN readers need not
-reach the remote:
+generation of an attr. The box serves the same path, computed from the manifests it holds and sent with
+`Cache-Control: no-store` (misses too), so LAN readers need not reach the remote. Percent-encode each path segment as
+for any URL; the box decodes them:
 
 ```sh
 curl -fsS https://box.lan/latest/znix/main/checks.x86_64-linux.host-build.json \
@@ -148,8 +149,11 @@ curl -fsS https://box.lan/latest/znix/main/checks.x86_64-linux.host-build.json \
 ```
 
 The writer needs list permission on the bucket (`s3:ListBucket`, or `storage.objects.list` on GCS): without it a
-missing alias reads as 403 rather than 404 and the publish fails. Concurrent writers can leave an older generation in
-the alias until a newer one is published. A flake or attr containing `/` gets no alias.
+missing alias reads as 403 rather than 404 and the publish fails. On GCS, replacing an existing alias also needs
+`storage.objects.delete` (an overwrite is a delete there): with only create, the first alias publishes and every later
+one fails. Concurrent writers can leave an older generation in the alias until a newer one is published. A group gets
+no alias when its flake or attr contains `/`, or when any segment of flake, branch or attr is empty, `.` or `..`:
+URL and object-key normalization would fold such a key into another group's.
 
 `packages.kasha-cache-push` wraps that whole sequence — resolve a flake attr's build closure, `nix store sign` it,
 `nix copy` it to S3, then emit the manifest — so producers pin the push logic and the manifest format from the same

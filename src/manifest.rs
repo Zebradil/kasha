@@ -66,12 +66,22 @@ impl Manifest {
 /// cache cannot be listed. It lives outside `roots/` so retention and the
 /// remote sweep never read it as a generation.
 ///
-/// Only the branch may hold slashes, so a key splits back into its group one
-/// way only: flake up to the first slash, attr after the last. `None` for a
-/// group whose flake or attr holds a slash; it gets no alias.
+/// `None` for a group that gets no alias: see `alias_group_ok`.
 pub fn latest_key(flake: &str, branch: &str, attr: &str) -> Option<String> {
-    (!flake.contains('/') && !attr.contains('/'))
-        .then(|| format!("latest/{flake}/{branch}/{attr}.json"))
+    alias_group_ok(flake, branch, attr).then(|| format!("latest/{flake}/{branch}/{attr}.json"))
+}
+
+/// Whether a group's alias key names that group alone. Only the branch may
+/// hold slashes, so a key splits back one way: flake up to the first slash,
+/// attr after the last. No segment may be empty, `.` or `..`, which URL and
+/// object-key normalization (rusty-s3 included) would fold into another key.
+pub fn alias_group_ok(flake: &str, branch: &str, attr: &str) -> bool {
+    let plain = |s: &str| !s.is_empty() && s != "." && s != "..";
+    plain(flake)
+        && plain(attr)
+        && !flake.contains('/')
+        && !attr.contains('/')
+        && branch.split('/').all(plain)
 }
 
 /// Where a generation stands within its group, newest greatest: timestamp,
@@ -95,7 +105,8 @@ pub fn publish_latest(remote: &dyn Remote, m: &Manifest, raw: &[u8]) -> Result<(
         tracing::warn!(
             flake = m.flake,
             attr = m.attr,
-            "no latest alias: flake or attr holds a slash"
+            branch = m.branch,
+            "no latest alias: group has a slash in flake or attr, or an empty or dot segment"
         );
         return Ok(());
     };
@@ -241,6 +252,12 @@ mod tests {
             latest_key("znix", "feature/foo", "host").as_deref(),
             Some("latest/znix/feature/foo/host.json")
         );
+        // Normalization would fold these into other groups' keys.
+        for branch in ["a/./b", "a/../b", "a//b", "..", "a/"] {
+            assert_eq!(latest_key("znix", branch, "host"), None, "{branch}");
+        }
+        assert_eq!(latest_key("..", "main", "host"), None);
+        assert_eq!(latest_key("znix", "main", "."), None);
     }
 
     #[test]

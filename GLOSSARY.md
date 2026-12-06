@@ -73,8 +73,8 @@ the manifest there (`kasha emit` to S3, or the box's mirror-up), with `Cache-Con
 a writer skips it when the alias already holds a newer generation, ordered by timestamp then gen
 id, as retention orders them. Concurrent writers can still leave an older generation in it, until
 a generation newer than every one of them is published. The box answers the same path from its
-own manifests. Groups whose flake or attr holds a slash get no alias, so a key names one group
-only. It sits outside `roots/`, so retention and the remote sweep ignore it; if the group is
+own manifests, uncached. Groups whose flake or attr holds a slash, or with an empty, `.` or `..`
+segment, get no alias, so a key names one group only, even after URL normalization. It sits outside `roots/`, so retention and the remote sweep ignore it; if the group is
 dropped, the alias stays and names paths the cache may no longer hold.
 _Avoid_: pointer, latest manifest
 

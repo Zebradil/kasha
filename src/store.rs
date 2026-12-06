@@ -450,22 +450,30 @@ impl Store {
         flake: &str,
         branch: &str,
         attr: &str,
-    ) -> Result<Option<PathBuf>> {
-        let mut best: Option<((SystemTime, String), PathBuf)> = None;
+    ) -> Result<Option<fs::File>> {
+        use std::io::{Seek, SeekFrom};
+        let mut best: Option<((SystemTime, String), fs::File)> = None;
         for (f, _, path) in self.manifest_files()? {
             if f != flake {
                 continue;
             }
-            let mut prefix = Vec::with_capacity(HEAD_BYTES);
-            match fs::File::open(&path) {
-                Ok(file) => file.take(HEAD_BYTES as u64).read_to_end(&mut prefix)?,
+            // One handle for the header and the response: a re-push under
+            // the same gen id renames a new file over this path, and must
+            // not swap in another group's manifest after it was picked.
+            let mut file = match fs::File::open(&path) {
+                Ok(file) => file,
                 // Mirror-down removed it since it was listed.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
             };
-            let head = match Head::from_prefix(&prefix) {
+            let mut bytes = Vec::with_capacity(HEAD_BYTES);
+            (&file).take(HEAD_BYTES as u64).read_to_end(&mut bytes)?;
+            let head = match Head::from_prefix(&bytes) {
                 Some(h) => Some(h),
-                None => fs::read(&path).ok().and_then(|b| Head::from_prefix(&b)),
+                None => {
+                    file.read_to_end(&mut bytes)?;
+                    Head::from_prefix(&bytes)
+                }
             };
             let Some(h) = head.filter(|h| h.branch == branch && h.attr == attr) else {
                 continue;
@@ -474,10 +482,14 @@ impl Store {
             if best.as_ref().is_none_or(|(b, _)| {
                 crate::manifest::rank(rank.0, &rank.1) > crate::manifest::rank(b.0, &b.1)
             }) {
-                best = Some((rank, path));
+                best = Some((rank, file));
             }
         }
-        Ok(best.map(|(_, p)| p))
+        let Some((_, mut file)) = best else {
+            return Ok(None);
+        };
+        file.seek(SeekFrom::Start(0))?;
+        Ok(Some(file))
     }
 
     /// Parse one manifest file; `None` (logged) when it is not valid v3.
@@ -1185,14 +1197,16 @@ References: jspv3c5l2zx4kiwzhq0zgxcwp34cqifz-libiconv-115.100.1\n";
         put("main-3", "main", "b", "2026-08-22T10:00:00Z");
         put("feat-1", "feat/x", "a", "2026-08-23T10:00:00Z");
         let latest = |b: &str, a: &str| {
-            s.latest_manifest("znix", b, a)
-                .unwrap()
-                .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+            s.latest_manifest("znix", b, a).unwrap().map(|mut f| {
+                let mut raw = Vec::new();
+                f.read_to_end(&mut raw).unwrap();
+                Manifest::parse(&raw).unwrap().gen_id
+            })
         };
-        assert_eq!(latest("main", "a").as_deref(), Some("main-2.json"));
-        assert_eq!(latest("feat/x", "a").as_deref(), Some("feat-1.json"));
+        assert_eq!(latest("main", "a").as_deref(), Some("main-2"));
+        assert_eq!(latest("feat/x", "a").as_deref(), Some("feat-1"));
         assert_eq!(latest("main", "c"), None);
-        assert_eq!(s.latest_manifest("other", "main", "a").unwrap(), None);
+        assert!(s.latest_manifest("other", "main", "a").unwrap().is_none());
         let _ = fs::remove_dir_all(root);
     }
 

@@ -520,6 +520,20 @@ fn respond_get(app: &App, req: Request, path: &str) {
         }
         _ => {}
     }
+    if let Some(rest) = path.strip_prefix("latest/") {
+        // The answer changes with every generation, and a miss may not last:
+        // neither may be cached on the way to the reader.
+        let no_store = Header::from_bytes("Cache-Control", "no-store").unwrap();
+        match latest_file(&app.store, rest) {
+            Ok(Some(f)) => respond(app, req, Response::from_file(f).with_header(no_store)),
+            Ok(None) => respond(app, req, text(404, "not found").with_header(no_store)),
+            Err(e) => {
+                tracing::error!(path, error = %e, "latest lookup failed");
+                respond(app, req, text(500, "io error").with_header(no_store))
+            }
+        };
+        return;
+    }
     let stored = || object_path(&app.store, path).filter(|p| p.is_file());
     let mut file = stored();
     let mut pending = None;
@@ -563,8 +577,7 @@ fn respond_get(app: &App, req: Request, path: &str) {
             Ok(f) => {
                 // A read is a use, which eviction goes by; a manifest is not
                 // a path.
-                if app.lru.is_some() && !path.starts_with("roots/") && !path.starts_with("latest/")
-                {
+                if app.lru.is_some() && !path.starts_with("roots/") {
                     crate::store::mark_used(&f);
                 }
                 let len = f.metadata().map_or(0, |m| m.len());
@@ -1082,15 +1095,50 @@ fn object_path(store: &Store, path: &str) -> Option<std::path::PathBuf> {
         let gen_id = file.strip_suffix(".json")?;
         return store.manifest_path(flake, gen_id).ok();
     }
-    // latest/<flake>/<branch>/<attr>.json; a branch may hold slashes, an
-    // attr does not.
-    if let Some(rest) = path.strip_prefix("latest/") {
-        let (flake, rest) = rest.split_once('/')?;
-        let (branch, file) = rest.rsplit_once('/')?;
-        let attr = file.strip_suffix(".json")?;
-        return store.latest_manifest(flake, branch, attr).ok().flatten();
-    }
     None
+}
+
+/// The newest stored manifest for `latest/<rest>`, `rest` being
+/// `<flake>/<branch>/<attr>.json` as it came off the wire. Split first, then
+/// decode each segment, so an encoded slash stays inside its segment; groups
+/// a writer would give no alias (`alias_group_ok`) have none here either.
+fn latest_file(store: &Store, rest: &str) -> Result<Option<std::fs::File>> {
+    let segments: Option<Vec<String>> = rest.split('/').map(percent_decode).collect();
+    let Some(mut segments) = segments.filter(|s| s.len() >= 3) else {
+        return Ok(None);
+    };
+    let Some(attr) = segments
+        .pop()
+        .and_then(|a| a.strip_suffix(".json").map(str::to_string))
+    else {
+        return Ok(None);
+    };
+    let flake = segments.remove(0);
+    let branch = segments.join("/");
+    if !crate::manifest::alias_group_ok(&flake, &branch, &attr) {
+        return Ok(None);
+    }
+    store.latest_manifest(&flake, &branch, &attr)
+}
+
+/// `%XX` escapes to bytes; `None` for a malformed escape or non-UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = s
+                .get(i + 1..i + 3)
+                .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()))?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 fn ingest(app: &App, req: &mut Request, path: &str) -> Result<String> {
@@ -1272,13 +1320,18 @@ References: \n";
             ("g1", "feat/x", "2026-08-20T10:00:00Z"),
             ("g2", "feat/x", "2026-08-21T10:00:00Z"),
             ("g3", "main", "2026-08-22T10:00:00Z"),
+            ("g4", "main", "2026-08-23T10:00:00Z"),
         ] {
             let m = crate::manifest::Manifest {
                 version: 3,
                 flake: "znix".into(),
                 gen_id: gen_id.into(),
                 branch: branch.into(),
-                attr: "checks.x86_64-linux.a".into(),
+                attr: if gen_id == "g4" {
+                    "host debug".into()
+                } else {
+                    "checks.x86_64-linux.a".into()
+                },
                 timestamp: ts.into(),
                 closure: vec!["/nix/store/v4f0jj9sz97ckskvacf40llz4nfr19jf-hello-2.12.3".into()],
             };
@@ -1286,19 +1339,38 @@ References: \n";
                 .put_manifest(&m, &serde_json::to_vec(&m).unwrap())
                 .unwrap();
         }
-        let name = |p: &str| {
-            object_path(&store, p).map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+        let gen_of = |p: &str| {
+            latest_file(&store, p.strip_prefix("latest/").unwrap())
+                .unwrap()
+                .map(|mut f| {
+                    let mut raw = Vec::new();
+                    f.read_to_end(&mut raw).unwrap();
+                    crate::manifest::Manifest::parse(&raw).unwrap().gen_id
+                })
         };
         assert_eq!(
-            name("latest/znix/feat/x/checks.x86_64-linux.a.json").as_deref(),
-            Some("g2.json")
+            gen_of("latest/znix/feat/x/checks.x86_64-linux.a.json").as_deref(),
+            Some("g2")
         );
         assert_eq!(
-            name("latest/znix/main/checks.x86_64-linux.a.json").as_deref(),
-            Some("g3.json")
+            gen_of("latest/znix/feat%2Fx/checks.x86_64-linux.a.json").as_deref(),
+            Some("g2")
         );
-        assert_eq!(name("latest/znix/main/other.json"), None);
-        assert_eq!(name("latest/znix.json"), None);
+        assert_eq!(
+            gen_of("latest/znix/main/checks.x86_64-linux.a.json").as_deref(),
+            Some("g3")
+        );
+        assert_eq!(
+            gen_of("latest/znix/main/host%20debug.json").as_deref(),
+            Some("g4")
+        );
+        assert_eq!(gen_of("latest/znix/main/other.json"), None);
+        assert_eq!(gen_of("latest/znix/x/../main/host%20debug.json"), None);
+        assert_eq!(gen_of("latest/znix/main/a%2Fb.json"), None);
+        assert_eq!(gen_of("latest/znix/main/bad%zz.json"), None);
+        assert_eq!(gen_of("latest/znix.json"), None);
+        assert_eq!(percent_decode("a%20b%2f"), Some("a b/".into()));
+        assert_eq!(percent_decode("%+1"), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1543,6 +1615,71 @@ References: \n";
         assert!(m.contains("kasha_nar_oldest_timestamp_seconds "));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn latest_responses_are_never_cached() {
+        let dir = std::env::temp_dir().join(format!("kasha-srv-latest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = Arc::new(App {
+            store: Arc::new(Store::open(&dir).unwrap()),
+            keys: vec![],
+            token: None,
+            status: Mutex::new(Status::default()),
+            counters: Counters::default(),
+            ages: Default::default(),
+            priority: 10,
+            pull: None,
+            lru: None,
+            reencode: None,
+        });
+        let base = spawn(app.clone());
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let url = format!("{base}/latest/znix/main/host%20debug.json");
+        let cache = |r: &ureq::http::Response<ureq::Body>| {
+            r.headers()
+                .get("cache-control")
+                .map(|v| v.to_str().unwrap().to_string())
+        };
+
+        let miss = agent.get(&url).call().unwrap();
+        assert_eq!(
+            (miss.status().as_u16(), cache(&miss).as_deref()),
+            (404, Some("no-store"))
+        );
+
+        let m = crate::manifest::Manifest {
+            version: 3,
+            flake: "znix".into(),
+            gen_id: "g1".into(),
+            branch: "main".into(),
+            attr: "host debug".into(),
+            timestamp: "2026-08-20T10:00:00Z".into(),
+            closure: vec!["/nix/store/v4f0jj9sz97ckskvacf40llz4nfr19jf-hello-2.12.3".into()],
+        };
+        let raw = serde_json::to_vec(&m).unwrap();
+        app.store.put_manifest(&m, &raw).unwrap();
+        for hit in [
+            agent.get(&url).call().unwrap(),
+            agent.head(&url).call().unwrap(),
+        ] {
+            assert_eq!(
+                (hit.status().as_u16(), cache(&hit).as_deref()),
+                (200, Some("no-store"))
+            );
+        }
+        let body = agent
+            .get(&url)
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_vec()
+            .unwrap();
+        assert_eq!(body, raw);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     trait ErrStatus {

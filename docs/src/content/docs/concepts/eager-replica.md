@@ -68,6 +68,11 @@ worth knowing:
   Substitution, which is what a build does, asks with a `GET`.
 
 A path that a push or mirror-down stores first is kept as that route stored it, and the download is discarded.
+
+To ask whether a path is available without starting a download, send `HEAD <hash>.narinfo?lookup=1`. The box asks its
+sources as for a `GET` and answers `200` when one holds a trusted narinfo, but queues nothing. A CI job that skips
+builds already in the cache uses it, so the box does not download NARs for builds that never run. The parameter changes
+nothing for a plain `HEAD`, a `GET` or `nar/` paths, and a box without pull-through answers from its store.
 Pull-through never replaces a stored object and never triggers mirror-up.
 
 Two costs come with the mode. A client waiting for a NAR receives no bytes until the box has all of it; for a NAR that

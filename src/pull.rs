@@ -216,6 +216,16 @@ impl Drop for LookupGuard<'_> {
     }
 }
 
+/// Frees a lookup-only request's waiter slot, also when its lookup unwinds.
+/// No request waits on it, so it wakes none.
+struct WaiterSlot<'a>(&'a Pull);
+
+impl Drop for WaiterSlot<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().lookup_waiters -= 1;
+    }
+}
+
 /// Removes a download that did not make it into the store.
 pub(crate) struct TempFile(pub(crate) PathBuf);
 
@@ -356,6 +366,52 @@ impl Pull {
         };
         drop(st);
         drop(guard);
+        text
+    }
+
+    /// The narinfo to answer a `HEAD <hash>.narinfo?lookup=1` the store
+    /// could not, or None for a `404`. Asks the sources like `narinfo`, with
+    /// the same waiter cap and remembered misses, but fetches nothing.
+    ///
+    /// It never shares a lookup with `narinfo`: a request waiting on its
+    /// lookup would find no pending narinfo afterwards and take that for a
+    /// failed source. So concurrent requests for one path may each ask the
+    /// sources.
+    pub fn lookup_only(&self, hash: &str) -> Option<String> {
+        if !is_store_hash(hash) {
+            return None;
+        }
+        let mut st = self.state.lock().unwrap();
+        if let Some(answer) = self.answer_now(&mut st, hash) {
+            return answer;
+        }
+        if st.lookup_waiters >= self.cfg.max_lookups {
+            bump(&self.stats.busy);
+            return None;
+        }
+        st.lookup_waiters += 1;
+        drop(st);
+
+        let slot = WaiterSlot(self);
+        let found = self.lookup(hash);
+        let mut st = self.state.lock().unwrap();
+        let text = match found {
+            Ok(p) => {
+                bump(&self.stats.found);
+                Some(p.text)
+            }
+            Err(failed) => {
+                if failed {
+                    bump(&self.stats.failed);
+                } else {
+                    bump(&self.stats.missed);
+                    self.remember_miss(&mut st, hash);
+                }
+                None
+            }
+        };
+        drop(st);
+        drop(slot);
         text
     }
 
@@ -1790,6 +1846,63 @@ Deriver: {hash}-pkg-{c}.drv\n",
         k.settle();
         assert_eq!(k.head(&narinfo), 200);
         assert_eq!(k.head(&nar), 200);
+    }
+
+    #[test]
+    fn a_lookup_head_asks_the_sources_and_fetches_nothing() {
+        let (up, base) = Upstream::start();
+        let (o, gone) = (object(&key(), 'a', "xz"), object(&key(), 'b', "xz"));
+        up.add(&o);
+        let k = Kasha::pulling(&[&base], config());
+        let narinfo = format!("{}.narinfo", o.hash);
+
+        assert_eq!(k.head(&format!("{narinfo}?lookup=1")), 200);
+        assert_eq!(k.head(&format!("{narinfo}?x=2&lookup=1")), 200);
+        assert_eq!(up.asked(&format!("GET {narinfo}")), 2);
+        assert_eq!(up.asked(&format!("GET {}", o.key)), 0);
+        assert_eq!(k.app.pull.as_ref().unwrap().gauges().0, 0);
+        assert!(!k.app.store.has(&o.hash));
+        // Without the parameter HEAD still reports the store alone.
+        assert_eq!(k.head(&narinfo), 404);
+
+        // A miss is remembered as for a GET.
+        let missing = format!("{}.narinfo?lookup=1", gone.hash);
+        assert_eq!(k.head(&missing), 404);
+        assert_eq!(k.head(&missing), 404);
+        assert_eq!(up.asked(&format!("GET {}.narinfo", gone.hash)), 1);
+
+        // A GET after it still pulls the path through.
+        assert_eq!(k.narinfo(&o).0, 200);
+        k.settle();
+        assert!(k.app.store.has(&o.hash));
+    }
+
+    #[test]
+    fn a_lookup_head_beside_a_get_leaves_the_get_its_narinfo() {
+        let (up, base) = Upstream::start();
+        let o = object(&key(), 'a', "xz");
+        up.add(&o);
+        up.hold(&format!("{}.narinfo", o.hash));
+        let k = Arc::new(Kasha::pulling(&[&base], config()));
+        let narinfo = format!("{}.narinfo", o.hash);
+        let get = {
+            let k = k.clone();
+            let o = o.hash.clone();
+            std::thread::spawn(move || k.get(&format!("{o}.narinfo")).0)
+        };
+        let head = {
+            let k = k.clone();
+            let narinfo = narinfo.clone();
+            std::thread::spawn(move || k.head(&format!("{narinfo}?lookup=1")))
+        };
+        eventually("both lookups to reach the source", || {
+            up.asked(&format!("GET {narinfo}")) == 2
+        });
+        up.release();
+        assert_eq!(get.join().unwrap(), 200);
+        assert_eq!(head.join().unwrap(), 200);
+        k.settle();
+        assert!(k.app.store.has(&o.hash));
     }
 
     #[test]

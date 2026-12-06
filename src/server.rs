@@ -422,6 +422,13 @@ fn respond<R: Read>(app: &App, req: Request, resp: Response<R>) -> bool {
     sent
 }
 
+/// Whether the query asks a narinfo `HEAD` to look the path up on the
+/// pull-through sources (`?lookup=1`, ADR-0018).
+fn lookup_requested(url: &str) -> bool {
+    url.split_once('?')
+        .is_some_and(|(_, query)| query.split('&').any(|pair| pair == "lookup=1"))
+}
+
 fn text(code: u32, body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     Response::from_string(body).with_status_code(code as u16)
 }
@@ -516,14 +523,25 @@ fn respond_get(app: &App, req: Request, path: &str) {
     let mut file = stored();
     let mut pending = None;
     if file.is_none()
-        && *req.method() == Method::Get
         && let Some(pull) = &app.pull
     {
-        if let Some(hash) = path.strip_suffix(".narinfo") {
-            pending = pull.narinfo(hash);
-        } else if let Some(name) = path.strip_prefix("nar/") {
-            pull.join(name);
-            file = stored();
+        match req.method() {
+            Method::Get => {
+                if let Some(hash) = path.strip_suffix(".narinfo") {
+                    pending = pull.narinfo(hash);
+                } else if let Some(name) = path.strip_prefix("nar/") {
+                    pull.join(name);
+                    file = stored();
+                }
+            }
+            // A plain HEAD reports what the store holds; writers decide what
+            // to upload by it (ADR-0011).
+            Method::Head if lookup_requested(req.url()) => {
+                if let Some(hash) = path.strip_suffix(".narinfo") {
+                    pending = pull.lookup_only(hash);
+                }
+            }
+            _ => {}
         }
     }
     if path.ends_with(".narinfo") {
@@ -1222,6 +1240,16 @@ References: \n";
             assert_eq!(route_label(path), route);
         }
         assert_eq!(url_path("/a.narinfo?x=1"), "a.narinfo");
+    }
+
+    #[test]
+    fn lookup_is_requested_only_by_the_exact_pair() {
+        assert!(lookup_requested("/a.narinfo?lookup=1"));
+        assert!(lookup_requested("/a.narinfo?x=1&lookup=1"));
+        assert!(!lookup_requested("/a.narinfo"));
+        assert!(!lookup_requested("/a.narinfo?lookup=0"));
+        assert!(!lookup_requested("/a.narinfo?lookup"));
+        assert!(!lookup_requested("/lookup=1.narinfo"));
     }
 
     #[test]

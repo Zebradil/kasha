@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.0](https://github.com/Zebradil/kasha/compare/v0.21.2...v0.22.0) (2026-12-06)
+
+
+### Features
+
+* **pull:** narinfo HEAD with ?lookup=1 asks the sources without fetching ([#188](https://github.com/Zebradil/kasha/issues/188)) ([d0b5e9f](https://github.com/Zebradil/kasha/commit/d0b5e9fa558026f35013432be5818af056846cb9))
+
 ## [0.21.2](https://github.com/Zebradil/kasha/compare/v0.21.1...v0.21.2) (2026-12-04)
 
 

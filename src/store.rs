@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::time::{Instant, SystemTime};
 
 use crate::manifest::{HEAD_BYTES, Head, Manifest};
@@ -25,6 +25,10 @@ pub struct Store {
     pub root: PathBuf,
     /// storehash -> nar URL (relative key like `nar/<filehash>.nar.xz`).
     index: RwLock<HashMap<String, String>>,
+    /// Held by every manifest write and removal, so one that decides from
+    /// what is on disk (mirror-down dropping a manifest, or storing one only
+    /// if absent) cannot interleave with a push of the same generation.
+    manifests: Mutex<()>,
 }
 
 /// How far the boot scan got, for the probe listener to report.
@@ -85,6 +89,7 @@ impl Store {
         let store = Store {
             root,
             index: RwLock::new(HashMap::new()),
+            manifests: Mutex::new(()),
         };
         store.scan(progress)?;
         Ok(store)
@@ -407,7 +412,33 @@ impl Store {
             .join(format!("{}.json", safe_component(gen_id)?)))
     }
 
+    #[cfg(test)]
     pub fn put_manifest(&self, m: &Manifest, raw: &[u8]) -> Result<()> {
+        let _held = self.manifests.lock().unwrap();
+        self.write_manifest(m, raw)
+    }
+
+    /// A pushed manifest: stored and marked local-origin in one step, so
+    /// mirror-down never sees it stored but not yet marked.
+    pub fn put_local_manifest(&self, m: &Manifest, raw: &[u8]) -> Result<()> {
+        let _held = self.manifests.lock().unwrap();
+        self.write_manifest(m, raw)?;
+        self.mark_local_origin(&m.flake, &m.gen_id)
+    }
+
+    /// Store a manifest mirror-down fetched, unless one of that generation
+    /// arrived meanwhile (a push, which must not be overwritten). Returns
+    /// whether it was stored.
+    pub fn put_manifest_if_absent(&self, m: &Manifest, raw: &[u8]) -> Result<bool> {
+        let _held = self.manifests.lock().unwrap();
+        if self.manifest_path(&m.flake, &m.gen_id)?.exists() {
+            return Ok(false);
+        }
+        self.write_manifest(m, raw)?;
+        Ok(true)
+    }
+
+    fn write_manifest(&self, m: &Manifest, raw: &[u8]) -> Result<()> {
         let path = self.manifest_path(&m.flake, &m.gen_id)?;
         fs::create_dir_all(path.parent().unwrap())?;
         write_atomic(&path, |f| f.write_all(raw))
@@ -585,9 +616,35 @@ impl Store {
         }
     }
 
-    /// Delete a manifest and its markers (mirror-down reflecting a remote
-    /// retention decision — never call for unmirrored local-origin gens).
+    /// Delete a manifest the remote no longer lists, as mirror-down last read
+    /// it (`seen`): kept if it changed since, or if it is an unmirrored
+    /// local-origin generation, both checked under the lock pushes take.
+    /// Returns whether it was removed.
+    pub fn remove_manifest_if_unchanged(
+        &self,
+        flake: &str,
+        gen_id: &str,
+        seen: &[u8],
+    ) -> Result<bool> {
+        let _held = self.manifests.lock().unwrap();
+        let now = fs::read(self.manifest_path(flake, gen_id)?).ok();
+        if now.as_deref() != Some(seen)
+            || (self.is_local_origin(flake, gen_id) && !self.is_mirrored(flake, gen_id))
+        {
+            return Ok(false);
+        }
+        self.unlink_manifest(flake, gen_id)?;
+        Ok(true)
+    }
+
+    /// Delete a manifest and its markers.
+    #[cfg(test)]
     pub fn remove_manifest(&self, flake: &str, gen_id: &str) -> Result<()> {
+        let _held = self.manifests.lock().unwrap();
+        self.unlink_manifest(flake, gen_id)
+    }
+
+    fn unlink_manifest(&self, flake: &str, gen_id: &str) -> Result<()> {
         let p = self.manifest_path(flake, gen_id)?;
         if p.exists() {
             fs::remove_file(p)?;

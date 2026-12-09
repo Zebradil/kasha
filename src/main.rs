@@ -63,10 +63,10 @@ enum Cmd {
             default_value = "https://cache.nixos.org"
         )]
         upstreams: String,
-        /// Seconds to sleep between sync cycles (mirror-down, then mirror-up).
+        /// Seconds to sleep between sync cycles (mirror-down and mirror-up loop independently).
         #[arg(long, env = "KASHA_SYNC_INTERVAL", default_value = "300")]
         sync_interval_secs: u64,
-        /// Minimum seconds between box GC sweeps, checked after each sync cycle.
+        /// Minimum seconds between box GC sweeps, checked after each mirror-down cycle.
         #[arg(long, env = "KASHA_GC_INTERVAL", default_value = "86400")]
         gc_interval_secs: u64,
         /// Keep unlisted paths, those no retained manifest lists, within this
@@ -398,10 +398,21 @@ fn main() -> Result<()> {
             std::thread::spawn(move || gc::maintain(&maintain_app, gc::POLL));
 
             if let Some(s3) = s3 {
-                let sync_app = app.clone();
+                // Separate threads: a long upload must not hold up mirror-down
+                // (and with it `last_sync`), nor the other way round.
+                let s3 = Arc::new(s3);
+                let (down_app, down_s3) = (app.clone(), s3.clone());
                 std::thread::spawn(move || {
-                    sync_loop(sync_app, s3, ups, sync_interval_secs, gc_interval_secs)
+                    down_loop(
+                        down_app,
+                        &down_s3,
+                        ups,
+                        sync_interval_secs,
+                        gc_interval_secs,
+                    )
                 });
+                let up_app = app.clone();
+                std::thread::spawn(move || up_loop(up_app, &s3, sync_interval_secs));
             } else {
                 tracing::warn!("KASHA_REMOTE unset: mirroring and generation GC disabled");
             }
@@ -591,17 +602,14 @@ fn main() -> Result<()> {
     }
 }
 
-fn sync_loop(
-    app: Arc<server::App>,
-    s3: S3Remote,
+fn mirror<'a>(
+    app: &'a server::App,
+    remote: &'a S3Remote,
     upstreams: Vec<String>,
-    sync_interval: u64,
-    gc_interval: u64,
-) {
-    let gc_interval = Duration::from_secs(gc_interval);
-    let m = mirror::Mirror {
+) -> mirror::Mirror<'a> {
+    mirror::Mirror {
         store: &app.store,
-        remote: &s3,
+        remote,
         upstreams,
         keys: &app.keys,
         agent: ureq::Agent::new_with_defaults(),
@@ -609,7 +617,34 @@ fn sync_loop(
         alias_pending: Default::default(),
         counters: &app.counters,
         reencode: app.reencode.as_ref(),
-    };
+    }
+}
+
+fn up_loop(app: Arc<server::App>, s3: &S3Remote, sync_interval: u64) {
+    let m = mirror(&app, s3, vec![]);
+    app.status.lock().unwrap().mirror_up_loop = true;
+    loop {
+        match m.up() {
+            Ok(pending) => {
+                let mut st = app.status.lock().unwrap();
+                st.pending_mirror_up = pending;
+                st.last_mirror_up = Some(SystemTime::now());
+            }
+            Err(e) => tracing::warn!(error = format!("{e:#}"), "mirror-up failed"),
+        }
+        std::thread::sleep(Duration::from_secs(sync_interval));
+    }
+}
+
+fn down_loop(
+    app: Arc<server::App>,
+    s3: &S3Remote,
+    upstreams: Vec<String>,
+    sync_interval: u64,
+    gc_interval: u64,
+) {
+    let gc_interval = Duration::from_secs(gc_interval);
+    let m = mirror(&app, s3, upstreams);
     let mut seen_sweep = app.store.last_sweep();
     loop {
         // A stamp this loop did not write is a `kasha sweep` from another
@@ -634,12 +669,10 @@ fn sync_loop(
             }
             Err(e) => tracing::warn!(error = format!("{e:#}"), "mirror-down failed"),
         }
-        match m.up() {
-            Ok(pending) => app.status.lock().unwrap().pending_mirror_up = pending,
-            Err(e) => tracing::warn!(error = format!("{e:#}"), "mirror-up failed"),
-        }
         // Sweep in this thread so it never reads manifests concurrently with
-        // mirror-down. Due-ness comes from the stamp, which survives restarts:
+        // mirror-down. Mirror-up needs no such care: the generations it
+        // uploads are unmirrored, so the sweep's mark set keeps their closure.
+        // Due-ness comes from the stamp, which survives restarts:
         // timing from boot means a box restarting more often than the interval
         // never sweeps. Stamping first means a sweep that dies mid-way waits a
         // full interval instead of rerunning on every restart of a crash loop.

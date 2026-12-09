@@ -89,9 +89,12 @@ impl Mirror<'_> {
                 continue;
             };
             match Manifest::parse(&bytes) {
+                // A push of the same generation may have landed since the
+                // check above; it wins.
                 Ok(m) => {
-                    self.store.put_manifest(&m, &bytes)?;
-                    tracing::info!(flake, gen = gen_id, "new remote generation");
+                    if self.store.put_manifest_if_absent(&m, &bytes)? {
+                        tracing::info!(flake, gen = gen_id, "new remote generation");
+                    }
                 }
                 Err(e) => tracing::warn!(key, error = %e, "ignoring non-v3 manifest"),
             }
@@ -102,13 +105,27 @@ impl Mirror<'_> {
             if remote_keys.contains(manifest_key(&flake, &gen_id).as_str()) {
                 continue;
             }
-            if self.store.is_local_origin(&flake, &gen_id)
-                && !self.store.is_mirrored(&flake, &gen_id)
-            {
-                continue; // box may hold the only copy
+            // The revision this decision is about: a push of the same
+            // generation from here on makes it obsolete.
+            let Ok(seen) = std::fs::read(&path) else {
+                continue;
+            };
+            if self.store.is_local_origin(&flake, &gen_id) {
+                if !self.store.is_mirrored(&flake, &gen_id) {
+                    continue; // box may hold the only copy
+                }
+                // Mirror-up runs in its own thread and may have published it
+                // after the listing above was taken.
+                if self.remote.exists(&manifest_key(&flake, &gen_id))? {
+                    continue;
+                }
             }
-            tracing::info!(path = %path.display(), "manifest gone remotely, dropping");
-            self.store.remove_manifest(&flake, &gen_id)?;
+            if self
+                .store
+                .remove_manifest_if_unchanged(&flake, &gen_id, &seen)?
+            {
+                tracing::info!(path = %path.display(), "manifest gone remotely, dropped");
+            }
         }
 
         // Gap fill: fetch what exists, count what doesn't. A fetched path
@@ -263,25 +280,37 @@ impl Mirror<'_> {
                 }
             }
         }
+        let queue: Vec<_> = self
+            .store
+            .manifest_files()?
+            .into_iter()
+            .filter(|(f, g, _)| self.store.is_local_origin(f, g) && !self.store.is_mirrored(f, g))
+            .map(|(_, _, path)| path)
+            .collect();
+        let queued = &self.counters.mirror_up_queued;
+        queued.store(queue.len() as u64, Ordering::Relaxed);
+        let result = self.push_queue(queue);
+        queued.store(0, Ordering::Relaxed);
+        result
+    }
+
+    fn push_queue(&self, queue: Vec<std::path::PathBuf>) -> Result<usize> {
+        let c = self.counters;
         let mut pending = 0;
-        for (flake, gen_id, path) in self.store.manifest_files()? {
-            if !self.store.is_local_origin(&flake, &gen_id)
-                || self.store.is_mirrored(&flake, &gen_id)
-            {
-                continue;
-            }
+        for path in queue {
             // One read serves the upload and the mirrored marker, so a
             // manifest re-pushed mid-upload is not marked as mirrored.
-            let Some((m, raw)) = self.store.load_manifest_raw(&path)? else {
-                continue;
-            };
-            match self.push_gen(&m, &raw) {
-                Ok(()) => {}
-                Err(e) => {
-                    tracing::warn!(flake = m.flake, gen = m.gen_id, error = %e, "mirror-up deferred");
-                    pending += 1;
-                }
+            if let Some((m, raw)) = self.store.load_manifest_raw(&path)? {
+                match self.push_gen(&m, &raw) {
+                    Ok(()) => c.mirror_up_mirrored.fetch_add(1, Ordering::Relaxed),
+                    Err(e) => {
+                        tracing::warn!(flake = m.flake, gen = m.gen_id, error = %e, "mirror-up deferred");
+                        pending += 1;
+                        c.mirror_up_deferred.fetch_add(1, Ordering::Relaxed)
+                    }
+                };
             }
+            c.mirror_up_queued.fetch_sub(1, Ordering::Relaxed);
         }
         Ok(pending)
     }
@@ -297,6 +326,9 @@ impl Mirror<'_> {
             let hash = store_hash_of(path);
             let key = format!("{hash}.narinfo");
             if self.remote.exists(&key)? {
+                self.counters
+                    .mirror_up_present
+                    .fetch_add(1, Ordering::Relaxed);
                 continue;
             }
             // The remote cache gets zstd, or every box that mirrors the path
@@ -320,6 +352,9 @@ impl Mirror<'_> {
                 .bytes_up
                 .fetch_add(nar.len() as u64, Ordering::Relaxed);
             self.remote.put(&key, raw.as_bytes())?; // nar first, narinfo second
+            self.counters
+                .mirror_up_uploaded
+                .fetch_add(1, Ordering::Relaxed);
             tracing::info!(hash, "mirrored up");
         }
         // Manifest last: readers/GC only see complete generations.
@@ -686,6 +721,10 @@ References: \n"
         let pending = m.up().unwrap();
         assert_eq!(pending, 0);
         assert!(store.is_mirrored("znix", "local-1-x"));
+        let c = m.counters;
+        assert_eq!(c.mirror_up_mirrored.load(Ordering::Relaxed), 1);
+        assert_eq!(c.mirror_up_uploaded.load(Ordering::Relaxed), 1);
+        assert_eq!(c.mirror_up_queued.load(Ordering::Relaxed), 0);
         assert_eq!(
             remote.keys(),
             vec![
@@ -700,6 +739,162 @@ References: \n"
         remote.delete("roots/znix/local-1-x.json").unwrap();
         m.down().unwrap();
         assert_eq!(store.manifest_files().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A remote listing taken before the objects it now holds: what
+    /// mirror-down works from when mirror-up publishes during its cycle.
+    struct StaleList<'a> {
+        inner: &'a FakeRemote,
+        listing: Vec<(String, SystemTime)>,
+    }
+
+    impl Remote for StaleList<'_> {
+        fn list(&self, p: &str) -> Result<Vec<(String, SystemTime)>> {
+            Ok(self
+                .listing
+                .iter()
+                .filter(|(k, _)| k.starts_with(p))
+                .cloned()
+                .collect())
+        }
+        fn get(&self, k: &str) -> Result<Option<Vec<u8>>> {
+            self.inner.get(k)
+        }
+        fn get_stream(&self, k: &str) -> Result<Option<Box<dyn Read + '_>>> {
+            self.inner.get_stream(k)
+        }
+        fn exists(&self, k: &str) -> Result<bool> {
+            self.inner.exists(k)
+        }
+        fn put(&self, k: &str, b: &[u8]) -> Result<()> {
+            self.inner.put(k, b)
+        }
+        fn delete(&self, k: &str) -> Result<()> {
+            self.inner.delete(k)
+        }
+    }
+
+    #[test]
+    fn down_keeps_a_local_push_mirrored_up_after_its_listing() {
+        let (sk, pk) = keypair();
+        let keys = [pk];
+        let dir = tmp();
+        let store = Store::open(&dir).unwrap();
+        let fake = FakeRemote::default();
+
+        let (ha, ia, na) = object(&sk, 'a', "pkg-a");
+        store.put_nar(&format!("{ha}.nar.xz"), &na[..]).unwrap();
+        store
+            .put_narinfo(&NarInfo::parse(&ia).unwrap(), ia.as_bytes())
+            .unwrap();
+        let mbytes = manifest("local-1-x", "main", &[&format!("/nix/store/{ha}-pkg-a")]);
+        store
+            .put_manifest(&Manifest::parse(&mbytes).unwrap(), &mbytes)
+            .unwrap();
+        store.mark_local_origin("znix", "local-1-x").unwrap();
+
+        let stale = StaleList {
+            inner: &fake,
+            listing: fake.list("roots/").unwrap(),
+        };
+        assert_eq!(mirror(&store, &fake, &keys).up().unwrap(), 0);
+        assert!(store.is_mirrored("znix", "local-1-x"));
+
+        mirror(&store, &stale, &keys).down().unwrap();
+        assert_eq!(store.manifest_files().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A remote that runs `hook` with the key before each `get` or `exists`:
+    /// the point where a push lands while mirror-down waits on the remote.
+    struct Hooked<'a> {
+        inner: &'a FakeRemote,
+        hook: Box<dyn Fn(&str) + Send + Sync + 'a>,
+    }
+
+    impl Remote for Hooked<'_> {
+        fn list(&self, p: &str) -> Result<Vec<(String, SystemTime)>> {
+            self.inner.list(p)
+        }
+        fn get(&self, k: &str) -> Result<Option<Vec<u8>>> {
+            (self.hook)(k);
+            self.inner.get(k)
+        }
+        fn get_stream(&self, k: &str) -> Result<Option<Box<dyn Read + '_>>> {
+            self.inner.get_stream(k)
+        }
+        fn exists(&self, k: &str) -> Result<bool> {
+            (self.hook)(k);
+            self.inner.exists(k)
+        }
+        fn put(&self, k: &str, b: &[u8]) -> Result<()> {
+            self.inner.put(k, b)
+        }
+        fn delete(&self, k: &str) -> Result<()> {
+            self.inner.delete(k)
+        }
+    }
+
+    fn push(store: &Store, raw: &[u8]) {
+        store
+            .put_local_manifest(&Manifest::parse(raw).unwrap(), raw)
+            .unwrap();
+    }
+
+    /// Mirrored, then dropped by remote retention, and pushed again under the
+    /// same id while mirror-down checks the remote: the new push is the only
+    /// copy and must stay.
+    #[test]
+    fn down_keeps_a_push_that_lands_while_it_checks_the_remote() {
+        let (_, pk) = keypair();
+        let keys = [pk];
+        let dir = tmp();
+        let store = Store::open(&dir).unwrap();
+        let fake = FakeRemote::default();
+        let old = manifest("local-1-x", "main", &["/nix/store/x-old"]);
+        push(&store, &old);
+        store.mark_mirrored("znix", "local-1-x", &old).unwrap();
+
+        let new = manifest("local-1-x", "main", &["/nix/store/x-new"]);
+        let remote = Hooked {
+            inner: &fake,
+            hook: Box::new(|_| push(&store, &new)),
+        };
+        mirror(&store, &remote, &keys).down().unwrap();
+
+        let path = store.manifest_path("znix", "local-1-x").unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), new);
+        assert!(store.is_local_origin("znix", "local-1-x"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A push of a generation mirror-down is fetching wins over the remote copy.
+    #[test]
+    fn down_does_not_overwrite_a_push_that_lands_while_it_fetches() {
+        let (_, pk) = keypair();
+        let keys = [pk];
+        let dir = tmp();
+        let store = Store::open(&dir).unwrap();
+        let fake = FakeRemote::default();
+        fake.insert(
+            "roots/znix/main-1-x.json",
+            &manifest("main-1-x", "main", &["/nix/store/x-remote"]),
+        );
+
+        let pushed = manifest("main-1-x", "main", &["/nix/store/x-pushed"]);
+        let remote = Hooked {
+            inner: &fake,
+            hook: Box::new(|k| {
+                if k.starts_with("roots/") {
+                    push(&store, &pushed)
+                }
+            }),
+        };
+        mirror(&store, &remote, &keys).down().unwrap();
+
+        let path = store.manifest_path("znix", "main-1-x").unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), pushed);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -878,6 +1073,8 @@ References: \n"
 
         let m = mirror(&store, &remote, &keys);
         assert_eq!(m.up().unwrap(), 1); // pending, nothing uploaded
+        assert_eq!(m.counters.mirror_up_deferred.load(Ordering::Relaxed), 1);
+        assert_eq!(m.counters.mirror_up_queued.load(Ordering::Relaxed), 0);
         assert!(remote.keys().is_empty());
         assert!(!store.is_mirrored("znix", "local-2-x"));
         let _ = std::fs::remove_dir_all(dir);

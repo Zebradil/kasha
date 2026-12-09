@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.24.0](https://github.com/Zebradil/kasha/compare/v0.23.0...v0.24.0) (2026-12-09)
+
+
+### Features
+
+* **sync:** run mirror-up and mirror-down in separate threads ([#199](https://github.com/Zebradil/kasha/issues/199)) ([877c0cf](https://github.com/Zebradil/kasha/commit/877c0cf922c4f12c7dfbb3d7f40707cf3e97a598))
+
 ## [0.23.0](https://github.com/Zebradil/kasha/compare/v0.22.0...v0.23.0) (2026-12-06)
 
 

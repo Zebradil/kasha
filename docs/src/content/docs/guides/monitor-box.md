@@ -42,6 +42,11 @@ needs no authentication.
 | `kasha_http_inflight_requests` | gauge | requests holding one of the `KASHA_MAX_INFLIGHT` slots |
 | `kasha_http_max_inflight_requests` | gauge | the cap, `KASHA_MAX_INFLIGHT` |
 | `kasha_pending_mirror_up` | gauge | same as `pending_mirror_up` in `/status` |
+| `kasha_mirror_up_in_progress` | gauge | `1` while a mirror-up pass is uploading generations, else `0` |
+| `kasha_mirror_up_queued_generations` | gauge | generations the running mirror-up pass has not finished, the one uploading included; `0` between passes |
+| `kasha_mirror_up_last_pass_timestamp_seconds` | gauge | end of the last mirror-up pass that ran to completion; absent until the first |
+| `kasha_mirror_up_generations_total{result}` | counter | local-origin generations mirror-up tried: `mirrored`, or `deferred` (incomplete on the box or a remote write failed; tried again next pass) |
+| `kasha_mirror_up_paths_total{result}` | counter | closure paths mirror-up checked: `uploaded`, or `present` (the remote already had it) |
 | `kasha_flake_last_sync_timestamp_seconds{flake}` | gauge | `last_sync` in `/status`, as Unix seconds |
 | `kasha_flake_gaps{flake}` | gauge | `gaps` in `/status` |
 | `kasha_narinfo_requests_total{result}` | counter | narinfo lookups, `result` is `hit` or `miss` |
@@ -95,8 +100,10 @@ the cap after a pass; above it, paths used in the last 10 minutes alone exceed t
 cap. A steady rise of `kasha_unlisted_evictions_total` is the cap working; a steep one, with clients pulling the same
 paths through again, means the cap is smaller than their working set.
 
-The generation metrics and the `down`/`up` byte counters, like `last_sync`, need a remote cache: they come from the sync
-cycle. Last sync says the box checked; the generation timestamps say whether there was anything new to fetch.
+The generation metrics, the `kasha_mirror_up_*` metrics and the `down`/`up` byte counters, like `last_sync`, need a
+remote cache: they come from the sync loops. Mirror-down and mirror-up run in loops of their own, each sleeping
+`KASHA_SYNC_INTERVAL` between passes, so a long upload does not hold `last_sync` back. Last sync says the box checked;
+the generation timestamps say whether there was anything new to fetch.
 
 ```yaml
 scrape_configs:
@@ -187,6 +194,10 @@ provision it from a file like any other dashboard; both were checked on Grafana 
   holds. A missing path is retried at most once an hour, and a gap is never an error.
 - **`pending_mirror_up` stays above zero.** A local push is not reaching the remote cache. Look for
   `mirror-up deferred` in the logs: either the push is incomplete on the box, or the remote write failed.
+- **`kasha_mirror_up_in_progress` stays at `1` for long.** Expected after a big local push, such as a CI run that pushes
+  every host's closure: one pass uploads all of it. It is progressing while
+  `kasha_mirror_up_paths_total{result="uploaded"}` and `kasha_nar_bytes_total{direction="up"}` rise and
+  `kasha_mirror_up_queued_generations` falls; if they stand still, the upload is stuck.
 
 ## Read the logs
 

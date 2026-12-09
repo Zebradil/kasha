@@ -134,7 +134,7 @@ lists them with defaults. The ones you may want to change:
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `KASHA_UPSTREAMS` | `https://cache.nixos.org` | caches mirror-down and pull-through try after the remote, comma separated |
-| `KASHA_SYNC_INTERVAL` | `300` | seconds to sleep between sync cycles (mirror-down, then mirror-up) |
+| `KASHA_SYNC_INTERVAL` | `300` | seconds to sleep between sync cycles (mirror-down and mirror-up loop independently) |
 | `KASHA_GC_INTERVAL` | `86400` | minimum seconds between box GC sweeps; the last sweep time survives restarts |
 | `KASHA_MAX_INFLIGHT` | `256` | cap on concurrent requests; a slow download holds its slot until it ends |
 | `KASHA_PRIORITY` | `10` | `Priority` advertised in `nix-cache-info`; Nix asks substituters with a lower number first |

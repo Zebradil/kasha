@@ -26,9 +26,9 @@ Options:
       --upstreams <UPSTREAMS>
           Upstream caches tried after the remote cache, by mirror-down and by pull-through, comma separated [env: KASHA_UPSTREAMS=] [default: https://cache.nixos.org]
       --sync-interval-secs <SYNC_INTERVAL_SECS>
-          Seconds to sleep between sync cycles (mirror-down, then mirror-up) [env: KASHA_SYNC_INTERVAL=] [default: 300]
+          Seconds to sleep between sync cycles (mirror-down and mirror-up loop independently) [env: KASHA_SYNC_INTERVAL=] [default: 300]
       --gc-interval-secs <GC_INTERVAL_SECS>
-          Minimum seconds between box GC sweeps, checked after each sync cycle [env: KASHA_GC_INTERVAL=] [default: 86400]
+          Minimum seconds between box GC sweeps, checked after each mirror-down cycle [env: KASHA_GC_INTERVAL=] [default: 86400]
       --unlisted-max-bytes <UNLISTED_MAX_BYTES>
           Keep unlisted paths, those no retained manifest lists, within this many bytes by evicting the least recently used (ADR-0013). Unset, the sweep alone decides for them, by age [env: KASHA_UNLISTED_MAX_BYTES=]
       --max-inflight <MAX_INFLIGHT>

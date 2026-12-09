@@ -63,10 +63,10 @@ enum Cmd {
             default_value = "https://cache.nixos.org"
         )]
         upstreams: String,
-        /// Seconds to sleep between sync cycles (mirror-down, then mirror-up).
+        /// Seconds to sleep between sync cycles (mirror-down and mirror-up loop independently).
         #[arg(long, env = "KASHA_SYNC_INTERVAL", default_value = "300")]
         sync_interval_secs: u64,
-        /// Minimum seconds between box GC sweeps, checked after each sync cycle.
+        /// Minimum seconds between box GC sweeps, checked after each mirror-down cycle.
         #[arg(long, env = "KASHA_GC_INTERVAL", default_value = "86400")]
         gc_interval_secs: u64,
         /// Keep unlisted paths, those no retained manifest lists, within this

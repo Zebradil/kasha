@@ -121,8 +121,12 @@ neither keeps the old files.
 
 ## The sync cycle
 
-One worker thread runs the cycle, then sleeps `KASHA_SYNC_INTERVAL` seconds (300 by default). It runs only when the box
-has a remote cache.
+Two worker threads sync with the remote cache, and only when the box has one. Each runs its own loop and sleeps
+`KASHA_SYNC_INTERVAL` seconds (300 by default) between passes, so a long upload never holds up fetching, nor the
+other way round:
+
+- the **mirror-down** thread runs mirror-down (1), then box GC (3) when it is due;
+- the **mirror-up** thread runs mirror-up (2).
 
 1. **Mirror-down** lists `roots/` in the remote cache and stores every new valid v3 manifest. A manifest that has
    disappeared from the remote is dropped locally too, which is how remote retention reaches the box. Then, for every
@@ -134,8 +138,9 @@ has a remote cache.
 2. **Mirror-up** takes every **local-origin** generation (one whose manifest was pushed to the box) that has not been
    mirrored yet, and uploads what the remote lacks: each NAR, then its narinfo, and the manifest last, so remote readers
    only ever see complete generations. It waits while any listed path is missing on the box.
-3. **Box GC** runs when `KASHA_GC_INTERVAL` has passed since the last sweep, or `kasha sweep` runs it on demand; see
-   [Retention and GC](../retention/).
+3. **Box GC** runs after a mirror-down pass when `KASHA_GC_INTERVAL` has passed since the last sweep, or `kasha sweep`
+   runs it on demand; see [Retention and GC](../retention/). It needs no pause in mirror-up: the generations mirror-up
+   uploads are unmirrored, and the sweep keeps every path they list.
 
 A second thread runs on every box, remote cache or not: it removes temp files a killed writer left behind, and with
 `KASHA_UNLISTED_MAX_BYTES` set it evicts the least recently used paths no manifest lists; see

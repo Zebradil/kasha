@@ -19,7 +19,7 @@ curl -s http://box.lan:5000/status
 | --- | --- |
 | `objects` | narinfos in the box's index |
 | `store_bytes` | bytes on disk under the store root |
-| `pending_mirror_up` | local-origin generations whose mirror-up failed or is waiting on missing paths |
+| `pending_mirror_up` | local-origin generations the last completed mirror-up pass deferred: a remote write failed or paths are missing on the box; a pass retrying them still counts them until it ends |
 | `flakes.<flake>.last_sync` | end of the last successful mirror-down cycle that covered this flake, RFC 3339 UTC |
 | `flakes.<flake>.gaps` | closure paths listed in this flake's box-retained manifests that no source could supply |
 
@@ -120,8 +120,12 @@ groups:
     rules:
       - alert: KashaSyncStale
         expr: time() - kasha_flake_last_sync_timestamp_seconds > 3600
+      # Deferred generations and no upload for 30 minutes: a pass retrying them keeps the old count until it ends,
+      # however much it uploads meanwhile. A box too old to export the upload counter alerts on the count alone.
       - alert: KashaMirrorUpStuck
-        expr: kasha_pending_mirror_up > 0
+        expr: |
+          kasha_pending_mirror_up > 0
+            unless on (job, instance) increase(kasha_mirror_up_paths_total{result="uploaded"}[30m]) > 0
         for: 1h
       - alert: KashaSweepStale
         expr: time() - kasha_last_sweep_timestamp_seconds > 2 * 86400

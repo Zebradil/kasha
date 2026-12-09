@@ -56,11 +56,15 @@ marks the generation **local-origin**.
 
 ## 4. Watch it mirror up
 
-On each sync cycle the box copies every path of a local-origin generation that the remote cache lacks, NAR before
-narinfo, then uploads the manifest last. Until that succeeds the generation counts in `pending_mirror_up`:
+On each mirror-up pass the box copies every path of a local-origin generation that the remote cache lacks, NAR before
+narinfo, then uploads the manifest last. While a pass runs, `kasha_mirror_up_queued_generations` on `/metrics` counts
+the generations it has not finished. `pending_mirror_up` in `/status` counts something else: the generations the last
+completed pass could not mirror up (deferred), which the next pass tries again. A generation just pushed is queued, not
+pending, and a pending one stays counted until the pass that retries it ends:
 
 ```sh
 curl -s http://box.lan:5000/status
+curl -s http://box.lan:5000/metrics | grep '^kasha_mirror_up_queued_generations'
 ```
 
 Mirror-up waits while any listed path is missing on the box (logged as `mirror-up deferred`), so push the closure

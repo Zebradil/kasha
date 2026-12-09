@@ -176,10 +176,15 @@ A Grafana dashboard over these metrics ships in the repository as
 Prometheus data source, the scrape `job` and one or more of its boxes (`instance`) from dashboard variables. A strip of
 stats on top gives the selected boxes' worst values, coloured at the thresholds of the alerts above; tabs below hold the
 detail: **Clients** (lookups, hit ratio, bytes by route, pushes, responses by status, request duration and slots),
-**Pull-through** (including how long each source takes to answer and which are marked down), **Replication** (sync, gaps,
-generations, mirror-up) and **Storage** (contents, NAR age, encoding, re-encoder, box GC and the cap, one row each).
-Sections for a feature the selected boxes do not export, such as pull-through, a remote cache, the re-encoder or a cap,
-are hidden, as is the encoding row on boxes older than 0.13.0. The strip's **Version** stat shows which kasha each box
+**Pull-through** (including how long each source takes to answer and which are marked down), **Replication** (a
+mirror-down row with sync, gaps and generations; a mirror-up row with when it ran, its queue, bytes, paths and
+generations), **Storage** (contents, NAR age, encoding, re-encoder, box GC and the cap, one row each) and **Host** (CPU,
+load, memory, network and disk I/O from [node exporter](https://github.com/prometheus/node_exporter)).
+The Host tab finds node exporter by the box's address: it shows the series whose `instance` has the same host as the
+box's, on any port, from the scrape jobs picked in **Node job**. A box scraped under a different name than its node
+exporter, such as a DNS name for one and an IP for the other, shows nothing there.
+Sections for a feature the selected boxes do not export, such as pull-through, a remote cache, the re-encoder, a cap or
+node exporter, are hidden, as is the encoding row on boxes older than 0.13.0. The strip's **Version** stat shows which kasha each box
 runs.
 
 The file is a Grafana v2 dashboard resource (`dashboard.grafana.app/v2`) with tabs, which needs dynamic dashboards (the

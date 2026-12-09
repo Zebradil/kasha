@@ -34,6 +34,8 @@ pub struct Status {
     /// (flake, branch) -> newest generation on the box.
     pub generations: HashMap<(String, String), crate::mirror::Newest>,
     pub pending_mirror_up: usize,
+    /// End of the last mirror-up pass that ran to completion.
+    pub last_mirror_up: Option<SystemTime>,
 }
 
 /// Monotonic counters surfaced at /metrics; reset on restart, which
@@ -55,6 +57,14 @@ pub struct Counters {
     /// NAR files stored by a push and by mirror-down, by their encoding.
     pub nars_ingested: ByCompression,
     pub nars_down: ByCompression,
+    /// Generations of the running mirror-up pass not yet tried (a gauge, 0
+    /// between passes), and the outcomes of those tried.
+    pub mirror_up_queued: AtomicU64,
+    pub mirror_up_mirrored: AtomicU64,
+    pub mirror_up_deferred: AtomicU64,
+    /// Closure paths mirror-up uploaded, and those the remote already had.
+    pub mirror_up_uploaded: AtomicU64,
+    pub mirror_up_present: AtomicU64,
     pub http: Mutex<Http>,
     /// Requests holding a slot, and the cap `serve` was started with (0
     /// when the box does not serve, as in tests that call `handle`).
@@ -696,9 +706,66 @@ fn metrics(app: &App, o: &mut String) -> std::fmt::Result {
             o,
             "kasha_pending_mirror_up",
             "gauge",
-            "Local-origin generations not yet mirrored up.",
+            "Local-origin generations the last mirror-up pass could not mirror up.",
         )?;
         writeln!(o, "kasha_pending_mirror_up {}", st.pending_mirror_up)?;
+        let queued = n(&c.mirror_up_queued);
+        head(
+            o,
+            "kasha_mirror_up_in_progress",
+            "gauge",
+            "1 while a mirror-up pass is uploading generations.",
+        )?;
+        writeln!(o, "kasha_mirror_up_in_progress {}", u8::from(queued > 0))?;
+        head(
+            o,
+            "kasha_mirror_up_queued_generations",
+            "gauge",
+            "Generations the running mirror-up pass has not finished yet, the one uploading included.",
+        )?;
+        writeln!(o, "kasha_mirror_up_queued_generations {queued}")?;
+        // Absent until the first pass ends: 0 would read as "stale since 1970".
+        if let Some(t) = st.last_mirror_up {
+            head(
+                o,
+                "kasha_mirror_up_last_pass_timestamp_seconds",
+                "gauge",
+                "End of the last mirror-up pass that ran to completion.",
+            )?;
+            writeln!(o, "kasha_mirror_up_last_pass_timestamp_seconds {}", secs(t))?;
+        }
+        head(
+            o,
+            "kasha_mirror_up_generations_total",
+            "counter",
+            "Local-origin generations mirror-up tried, by result (mirrored, deferred: retried next pass).",
+        )?;
+        for (result, v) in [
+            ("mirrored", &c.mirror_up_mirrored),
+            ("deferred", &c.mirror_up_deferred),
+        ] {
+            writeln!(
+                o,
+                "kasha_mirror_up_generations_total{{result=\"{result}\"}} {}",
+                n(v)
+            )?;
+        }
+        head(
+            o,
+            "kasha_mirror_up_paths_total",
+            "counter",
+            "Closure paths mirror-up checked, by result (uploaded, present: the remote already had it).",
+        )?;
+        for (result, v) in [
+            ("uploaded", &c.mirror_up_uploaded),
+            ("present", &c.mirror_up_present),
+        ] {
+            writeln!(
+                o,
+                "kasha_mirror_up_paths_total{{result=\"{result}\"}} {}",
+                n(v)
+            )?;
+        }
         head(
             o,
             "kasha_flake_last_sync_timestamp_seconds",
@@ -1527,6 +1594,10 @@ References: \n";
                 arrived: UNIX_EPOCH + std::time::Duration::from_secs(1_650_000_000),
             },
         );
+        app.status.lock().unwrap().last_mirror_up =
+            Some(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_100));
+        app.counters.mirror_up_queued.store(3, Ordering::Relaxed);
+        app.counters.mirror_up_present.store(5, Ordering::Relaxed);
         // Served bytes are counted after the response is written, so the NAR
         // GET's handler can still be finishing when the client has its body.
         // Durations too, recorded once the response is out.
@@ -1549,6 +1620,11 @@ References: \n";
             "# TYPE kasha_objects gauge",
             "kasha_objects 1",
             "kasha_pending_mirror_up 0",
+            "kasha_mirror_up_in_progress 1",
+            "kasha_mirror_up_queued_generations 3",
+            "kasha_mirror_up_last_pass_timestamp_seconds 1700000100",
+            "kasha_mirror_up_generations_total{result=\"mirrored\"} 0",
+            "kasha_mirror_up_paths_total{result=\"present\"} 5",
             "kasha_flake_last_sync_timestamp_seconds{flake=\"znix\"} 1700000000",
             "kasha_flake_gaps{flake=\"znix\"} 2",
             "# TYPE kasha_narinfo_requests_total counter",

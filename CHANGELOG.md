@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.24.1](https://github.com/Zebradil/kasha/compare/v0.24.0...v0.24.1) (2026-12-09)
+
+
+### Fixes
+
+* **mirror:** accept owner/repo flake names in manifest keys ([#201](https://github.com/Zebradil/kasha/issues/201)) ([7c8c221](https://github.com/Zebradil/kasha/commit/7c8c22170cb77b932abe177d4b3fd200f19706d9))
+
 ## [0.24.0](https://github.com/Zebradil/kasha/compare/v0.23.0...v0.24.0) (2026-12-09)
 
 

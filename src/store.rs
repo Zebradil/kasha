@@ -76,6 +76,19 @@ fn safe_component(s: &str) -> Result<&str> {
     Ok(s)
 }
 
+/// A flake name as one path component. Names may have `/` segments, such as
+/// `owner/repo`; each must be a safe component, and `/` is stored as `%2F`,
+/// so `%` itself is refused to keep the mapping reversible.
+fn flake_component(flake: &str) -> Result<String> {
+    if flake.contains('%') {
+        bail!("unsafe flake name: {flake:?}");
+    }
+    for segment in flake.split('/') {
+        safe_component(segment)?;
+    }
+    Ok(flake.replace('/', "%2F"))
+}
+
 impl Store {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         Self::open_reporting(root, &ScanProgress::default())
@@ -408,7 +421,7 @@ impl Store {
         Ok(self
             .root
             .join("roots")
-            .join(safe_component(flake)?)
+            .join(flake_component(flake)?)
             .join(format!("{}.json", safe_component(gen_id)?)))
     }
 
@@ -453,7 +466,7 @@ impl Store {
             if !flake.file_type()?.is_dir() {
                 continue;
             }
-            let Some(flake_name) = flake.file_name().to_str().map(str::to_string) else {
+            let Some(flake_name) = flake.file_name().to_str().map(|n| n.replace("%2F", "/")) else {
                 continue;
             };
             for f in fs::read_dir(flake.path())? {
@@ -580,7 +593,7 @@ impl Store {
     fn marker(&self, kind: &str, flake: &str, gen_id: &str) -> Result<PathBuf> {
         Ok(self.root.join("state").join(kind).join(format!(
             "{}--{}",
-            safe_component(flake)?,
+            flake_component(flake)?,
             safe_component(gen_id)?
         )))
     }
@@ -1214,6 +1227,10 @@ References: jspv3c5l2zx4kiwzhq0zgxcwp34cqifz-libiconv-115.100.1\n";
         assert!(s.nar_path("../evil").is_err());
         assert!(s.narinfo_path("a/b").is_err());
         assert!(s.manifest_path("flake", "../../etc").is_err());
+        assert!(s.manifest_path("acme/../etc", "g").is_err());
+        assert!(s.manifest_path("/acme", "g").is_err());
+        assert!(s.manifest_path("acme%2Ftools", "g").is_err());
+        assert!(s.manifest_path("acme/tools", "g").is_ok());
         assert!(s.nar_path(".hidden").is_err());
         fs::remove_dir_all(root).unwrap();
     }

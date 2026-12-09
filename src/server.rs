@@ -1164,7 +1164,7 @@ fn object_path(store: &Store, path: &str) -> Option<std::path::PathBuf> {
         return store.nar_path(file).ok();
     }
     if let Some(rest) = path.strip_prefix("roots/") {
-        let (flake, file) = rest.split_once('/')?;
+        let (flake, file) = rest.rsplit_once('/')?;
         let gen_id = file.strip_suffix(".json")?;
         return store.manifest_path(flake, gen_id).ok();
     }

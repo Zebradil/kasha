@@ -670,7 +670,8 @@ fn down_loop(
         }
         // Sweep in this thread so it never reads manifests concurrently with
         // mirror-down. Mirror-up needs no such care: the generations it
-        // uploads are unmirrored, so the sweep's mark set keeps their closure. Due-ness comes from the stamp, which survives restarts:
+        // uploads are unmirrored, so the sweep's mark set keeps their closure.
+        // Due-ness comes from the stamp, which survives restarts:
         // timing from boot means a box restarting more often than the interval
         // never sweeps. Stamping first means a sweep that dies mid-way waits a
         // full interval instead of rerunning on every restart of a crash loop.

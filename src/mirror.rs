@@ -81,7 +81,14 @@ impl Mirror<'_> {
             let Some((flake, gen_id)) = parse_manifest_key(key) else {
                 continue;
             };
-            let local = self.store.manifest_path(flake, gen_id)?;
+            // One key the store refuses must not stop the others.
+            let local = match self.store.manifest_path(flake, gen_id) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(key, error = %e, "ignoring manifest with an unusable name");
+                    continue;
+                }
+            };
             if local.exists() {
                 continue;
             }
@@ -604,6 +611,18 @@ References: \n"
         // Still listed remotely: the next cycle keeps it.
         m.down().unwrap();
         assert_eq!(store.manifest_files().unwrap().len(), 1);
+
+        // A key the store refuses is skipped, not fatal to the cycle.
+        remote.insert(
+            "roots/acme/../g.json",
+            &manifest("g", "main", &[&format!("/nix/store/{ha}-pkg-a")]),
+        );
+        remote.insert(
+            "roots/znix/main-2-x.json",
+            &manifest("main-2-x", "main", &[&format!("/nix/store/{ha}-pkg-a")]),
+        );
+        m.down().unwrap();
+        assert_eq!(store.manifest_files().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 

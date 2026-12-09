@@ -1257,8 +1257,7 @@ fn ingest(app: &App, req: &mut Request, path: &str) -> Result<String> {
             m.flake,
             m.gen_id
         );
-        app.store.put_manifest(&m, &raw)?;
-        app.store.mark_local_origin(flake, gen_id)?;
+        app.store.put_local_manifest(&m, &raw)?;
         tracing::info!(flake, gen = gen_id, "ingested manifest (local-origin)");
         return Ok("manifest stored".into());
     }

@@ -76,6 +76,41 @@ fn safe_component(s: &str) -> Result<&str> {
     Ok(s)
 }
 
+/// A flake name as one path component. Names may have `/` segments, such as
+/// `owner/repo`, each a safe component. `%` is stored as `%25` and `/` as
+/// `%2F`, so `flake_name` reverses it for every name.
+fn flake_component(flake: &str) -> Result<String> {
+    for segment in flake.split('/') {
+        safe_component(segment)?;
+    }
+    Ok(flake.replace('%', "%25").replace('/', "%2F"))
+}
+
+/// The flake name a `roots/` directory stands for; see `flake_component`.
+/// shortcut: a directory an older kasha made for a name with `%` followed by
+/// `25` or `2F` reads back as a different name; such names are unknown so
+/// far. Migrate the directory if one turns up.
+fn flake_name(component: &str) -> String {
+    let mut out = String::with_capacity(component.len());
+    let mut rest = component;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        if let Some(t) = tail.strip_prefix("%2F") {
+            out.push('/');
+            rest = t;
+        } else if let Some(t) = tail.strip_prefix("%25") {
+            out.push('%');
+            rest = t;
+        } else {
+            out.push('%');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 impl Store {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
         Self::open_reporting(root, &ScanProgress::default())
@@ -408,7 +443,7 @@ impl Store {
         Ok(self
             .root
             .join("roots")
-            .join(safe_component(flake)?)
+            .join(flake_component(flake)?)
             .join(format!("{}.json", safe_component(gen_id)?)))
     }
 
@@ -453,7 +488,7 @@ impl Store {
             if !flake.file_type()?.is_dir() {
                 continue;
             }
-            let Some(flake_name) = flake.file_name().to_str().map(str::to_string) else {
+            let Some(flake_name) = flake.file_name().to_str().map(flake_name) else {
                 continue;
             };
             for f in fs::read_dir(flake.path())? {
@@ -580,7 +615,7 @@ impl Store {
     fn marker(&self, kind: &str, flake: &str, gen_id: &str) -> Result<PathBuf> {
         Ok(self.root.join("state").join(kind).join(format!(
             "{}--{}",
-            safe_component(flake)?,
+            flake_component(flake)?,
             safe_component(gen_id)?
         )))
     }
@@ -1208,12 +1243,34 @@ References: jspv3c5l2zx4kiwzhq0zgxcwp34cqifz-libiconv-115.100.1\n";
     }
 
     #[test]
+    fn flake_names_round_trip_through_one_component() {
+        for name in [
+            "znix",
+            "acme/tools",
+            "a%b",
+            "acme%2Ftools",
+            "a/b%25c/d",
+            "100%",
+        ] {
+            let c = flake_component(name).unwrap();
+            assert!(!c.contains('/'), "{c}");
+            assert_eq!(flake_name(&c), name);
+        }
+        // Directories older kasha versions made for names without `%`.
+        assert_eq!(flake_name("znix"), "znix");
+        assert_eq!(flake_name("50%off"), "50%off");
+    }
+
+    #[test]
     fn rejects_traversal() {
         let root = tmp();
         let s = Store::open(&root).unwrap();
         assert!(s.nar_path("../evil").is_err());
         assert!(s.narinfo_path("a/b").is_err());
         assert!(s.manifest_path("flake", "../../etc").is_err());
+        assert!(s.manifest_path("acme/../etc", "g").is_err());
+        assert!(s.manifest_path("/acme", "g").is_err());
+        assert!(s.manifest_path("acme/tools", "g").is_ok());
         assert!(s.nar_path(".hidden").is_err());
         fs::remove_dir_all(root).unwrap();
     }

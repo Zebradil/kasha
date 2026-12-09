@@ -1164,7 +1164,7 @@ fn object_path(store: &Store, path: &str) -> Option<std::path::PathBuf> {
         return store.nar_path(file).ok();
     }
     if let Some(rest) = path.strip_prefix("roots/") {
-        let (flake, file) = rest.split_once('/')?;
+        let (flake, file) = rest.rsplit_once('/')?;
         let gen_id = file.strip_suffix(".json")?;
         return store.manifest_path(flake, gen_id).ok();
     }
@@ -1249,7 +1249,7 @@ fn ingest(app: &App, req: &mut Request, path: &str) -> Result<String> {
     }
     if let Some(rest) = path.strip_prefix("roots/") {
         let (flake, file) = rest
-            .split_once('/')
+            .rsplit_once('/')
             .context("manifest path must be roots/<flake>/<gen>.json")?;
         let gen_id = file
             .strip_suffix(".json")
@@ -1449,6 +1449,47 @@ References: \n";
     #[test]
     fn label_escapes_quote_backslash_newline() {
         assert_eq!(label("a\"b\\c\nd"), r#"a\"b\\c\nd"#);
+    }
+
+    #[test]
+    fn push_and_serve_owner_repo_manifest() {
+        let dir = std::env::temp_dir().join(format!("kasha-srv-nested-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = Arc::new(App {
+            store: Arc::new(Store::open(&dir).unwrap()),
+            keys: vec![],
+            token: Some("s3cret".into()),
+            status: Mutex::new(Status::default()),
+            counters: Counters::default(),
+            ages: Default::default(),
+            priority: 10,
+            pull: None,
+            lru: None,
+            reencode: None,
+        });
+        let base = spawn(app.clone());
+        let agent = ureq::Agent::new_with_defaults();
+        let nested = serde_json::json!({
+            "version": 3, "flake": "acme/tools", "gen": "main-abc-x", "branch": "main",
+            "attr": "x", "timestamp": "2026-08-20T10:00:00Z",
+            "closure": ["/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-pkg-1.0"],
+        });
+        agent
+            .put(format!("{base}/roots/acme/tools/main-abc-x.json"))
+            .header("Authorization", "Bearer s3cret")
+            .send(nested.to_string().as_bytes())
+            .unwrap();
+        assert!(app.store.is_local_origin("acme/tools", "main-abc-x"));
+        let served = agent
+            .get(format!("{base}/roots/acme/tools/main-abc-x.json"))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+        assert_eq!(served, nested.to_string());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

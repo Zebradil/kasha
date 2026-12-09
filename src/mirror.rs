@@ -81,7 +81,14 @@ impl Mirror<'_> {
             let Some((flake, gen_id)) = parse_manifest_key(key) else {
                 continue;
             };
-            let local = self.store.manifest_path(flake, gen_id)?;
+            // One key the store refuses must not stop the others.
+            let local = match self.store.manifest_path(flake, gen_id) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(key, error = %e, "ignoring manifest with an unusable name");
+                    continue;
+                }
+            };
             if local.exists() {
                 continue;
             }
@@ -386,9 +393,11 @@ impl Mirror<'_> {
     }
 }
 
+/// `roots/<flake>/<gen>.json`; a flake name may have `/` segments, a gen id
+/// has none.
 fn parse_manifest_key(key: &str) -> Option<(&str, &str)> {
     let rest = key.strip_prefix("roots/")?;
-    let (flake, file) = rest.split_once('/')?;
+    let (flake, file) = rest.rsplit_once('/')?;
     Some((flake, file.strip_suffix(".json")?))
 }
 
@@ -566,6 +575,65 @@ References: \n"
         assert_eq!(report.fetched_paths, 1);
         assert_eq!(report.gaps["znix"], 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn down_mirrors_owner_repo_flake_names() {
+        let (sk, pk) = keypair();
+        let keys = [pk];
+        let dir = tmp();
+        let store = Store::open(&dir).unwrap();
+        let remote = FakeRemote::default();
+        let (ha, ia, na) = object(&sk, 'a', "pkg-a");
+        remote.insert(&format!("{ha}.narinfo"), ia.as_bytes());
+        remote.insert(&format!("nar/{ha}.nar.xz"), &na);
+        let raw = String::from_utf8(manifest(
+            "main-1-x",
+            "main",
+            &[&format!("/nix/store/{ha}-pkg-a")],
+        ))
+        .unwrap()
+        .replace(r#""flake":"znix""#, r#""flake":"acme/tools""#);
+        remote.insert("roots/acme/tools/main-1-x.json", raw.as_bytes());
+
+        let m = mirror(&store, &remote, &keys);
+        let report = m.down().unwrap();
+        assert!(store.has(&ha));
+        assert_eq!(report.gaps["acme/tools"], 0);
+        let files = store.manifest_files().unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|(f, g, _)| (f.as_str(), g.as_str()))
+                .collect::<Vec<_>>(),
+            [("acme/tools", "main-1-x")]
+        );
+        // Still listed remotely: the next cycle keeps it.
+        m.down().unwrap();
+        assert_eq!(store.manifest_files().unwrap().len(), 1);
+
+        // A key the store refuses is skipped, not fatal to the cycle.
+        remote.insert(
+            "roots/acme/../g.json",
+            &manifest("g", "main", &[&format!("/nix/store/{ha}-pkg-a")]),
+        );
+        remote.insert(
+            "roots/znix/main-2-x.json",
+            &manifest("main-2-x", "main", &[&format!("/nix/store/{ha}-pkg-a")]),
+        );
+        m.down().unwrap();
+        assert_eq!(store.manifest_files().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn manifest_keys_split_at_the_last_slash() {
+        assert_eq!(parse_manifest_key("roots/znix/g.json"), Some(("znix", "g")));
+        assert_eq!(
+            parse_manifest_key("roots/acme/tools/g.json"),
+            Some(("acme/tools", "g"))
+        );
+        assert_eq!(parse_manifest_key("roots/g.json"), None);
     }
 
     /// The remote keeps more generations than the box (`Policy::remote` over

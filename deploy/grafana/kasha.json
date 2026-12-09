@@ -175,7 +175,7 @@
               "name": "${datasource}"
             },
             "spec": {
-              "query": "label_values(node_uname_info, job)",
+              "query": "label_values(node_scrape_collector_success, job)",
               "refId": "node_job"
             }
           },
@@ -305,7 +305,7 @@
               "name": "${datasource}"
             },
             "spec": {
-              "query": "label_values(kasha_flake_last_sync_timestamp_seconds{job=\"$job\", instance=~\"$instance\"}, job)",
+              "query": "label_values({__name__=~\"kasha_flake_last_sync_timestamp_seconds|kasha_mirror_up_in_progress\", job=\"$job\", instance=~\"$instance\"}, job)",
               "refId": "has_remote"
             }
           },
@@ -433,7 +433,7 @@
               "name": "${datasource}"
             },
             "spec": {
-              "query": "label_values(node_uname_info{job=~\"$node_job\", instance=~\"(?:$host)(?::[0-9]+)?\"}, job)",
+              "query": "label_values(node_scrape_collector_success{job=~\"$node_job\", instance=~\"(?:$host)(?::[0-9]+)?\"}, job)",
               "refId": "has_node"
             }
           },
@@ -7356,7 +7356,7 @@
         "spec": {
           "id": 74,
           "title": "CPU",
-          "description": "CPU time by mode, as a share of all cores. iowait high while the box is busy means the disks, not the CPU, hold it back.",
+          "description": "CPU time by mode, as a share of the host's cores. iowait high while the box is busy means the disks, not the CPU, hold it back.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -7408,14 +7408,10 @@
                   "unit": "percentunit",
                   "custom": {
                     "lineWidth": 1,
-                    "fillOpacity": 40,
+                    "fillOpacity": 0,
                     "showPoints": "never",
                     "spanNulls": false,
-                    "axisSoftMin": 0,
-                    "stacking": {
-                      "mode": "normal",
-                      "group": "A"
-                    }
+                    "axisSoftMin": 0
                   },
                   "min": 0,
                   "max": 1
@@ -7539,7 +7535,7 @@
         "spec": {
           "id": 76,
           "title": "Memory",
-          "description": "used: MemTotal minus MemAvailable. available: what the kernel can hand out without swapping, page cache included. The two stack to total memory.",
+          "description": "used: MemTotal minus MemAvailable. available: what the kernel can hand out without swapping, page cache included. swap used: SwapTotal minus SwapFree.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -7629,14 +7625,10 @@
                   "unit": "bytes",
                   "custom": {
                     "lineWidth": 1,
-                    "fillOpacity": 40,
+                    "fillOpacity": 0,
                     "showPoints": "never",
                     "spanNulls": false,
-                    "axisSoftMin": 0,
-                    "stacking": {
-                      "mode": "normal",
-                      "group": "A"
-                    }
+                    "axisSoftMin": 0
                   },
                   "min": 0
                 },
@@ -7677,13 +7669,6 @@
                       "options": ".*swap used$"
                     },
                     "properties": [
-                      {
-                        "id": "custom.stacking",
-                        "value": {
-                          "mode": "none",
-                          "group": "A"
-                        }
-                      },
                       {
                         "id": "color",
                         "value": {

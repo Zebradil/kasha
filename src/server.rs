@@ -36,6 +36,9 @@ pub struct Status {
     pub pending_mirror_up: usize,
     /// End of the last mirror-up pass that ran to completion.
     pub last_mirror_up: Option<SystemTime>,
+    /// Set when the mirror-up loop starts, which only a box with a remote
+    /// cache runs.
+    pub mirror_up_loop: bool,
 }
 
 /// Monotonic counters surfaced at /metrics; reset on restart, which
@@ -709,62 +712,65 @@ fn metrics(app: &App, o: &mut String) -> std::fmt::Result {
             "Local-origin generations the last mirror-up pass could not mirror up.",
         )?;
         writeln!(o, "kasha_pending_mirror_up {}", st.pending_mirror_up)?;
-        let queued = n(&c.mirror_up_queued);
-        head(
-            o,
-            "kasha_mirror_up_in_progress",
-            "gauge",
-            "1 while a mirror-up pass is uploading generations.",
-        )?;
-        writeln!(o, "kasha_mirror_up_in_progress {}", u8::from(queued > 0))?;
-        head(
-            o,
-            "kasha_mirror_up_queued_generations",
-            "gauge",
-            "Generations the running mirror-up pass has not finished yet, the one uploading included.",
-        )?;
-        writeln!(o, "kasha_mirror_up_queued_generations {queued}")?;
-        // Absent until the first pass ends: 0 would read as "stale since 1970".
-        if let Some(t) = st.last_mirror_up {
+        // Only on a box that mirrors: 0 would read as "idle" on one without a remote.
+        if st.mirror_up_loop {
+            let queued = n(&c.mirror_up_queued);
             head(
                 o,
-                "kasha_mirror_up_last_pass_timestamp_seconds",
+                "kasha_mirror_up_in_progress",
                 "gauge",
-                "End of the last mirror-up pass that ran to completion.",
+                "1 while a mirror-up pass is uploading generations.",
             )?;
-            writeln!(o, "kasha_mirror_up_last_pass_timestamp_seconds {}", secs(t))?;
-        }
-        head(
-            o,
-            "kasha_mirror_up_generations_total",
-            "counter",
-            "Local-origin generations mirror-up tried, by result (mirrored, deferred: retried next pass).",
-        )?;
-        for (result, v) in [
-            ("mirrored", &c.mirror_up_mirrored),
-            ("deferred", &c.mirror_up_deferred),
-        ] {
-            writeln!(
+            writeln!(o, "kasha_mirror_up_in_progress {}", u8::from(queued > 0))?;
+            head(
                 o,
-                "kasha_mirror_up_generations_total{{result=\"{result}\"}} {}",
-                n(v)
+                "kasha_mirror_up_queued_generations",
+                "gauge",
+                "Generations the running mirror-up pass has not finished yet, the one uploading included.",
             )?;
-        }
-        head(
-            o,
-            "kasha_mirror_up_paths_total",
-            "counter",
-            "Closure paths mirror-up checked, by result (uploaded, present: the remote already had it).",
-        )?;
-        for (result, v) in [
-            ("uploaded", &c.mirror_up_uploaded),
-            ("present", &c.mirror_up_present),
-        ] {
-            writeln!(
+            writeln!(o, "kasha_mirror_up_queued_generations {queued}")?;
+            // Absent until the first pass ends: 0 would read as "stale since 1970".
+            if let Some(t) = st.last_mirror_up {
+                head(
+                    o,
+                    "kasha_mirror_up_last_pass_timestamp_seconds",
+                    "gauge",
+                    "End of the last mirror-up pass that ran to completion.",
+                )?;
+                writeln!(o, "kasha_mirror_up_last_pass_timestamp_seconds {}", secs(t))?;
+            }
+            head(
                 o,
-                "kasha_mirror_up_paths_total{{result=\"{result}\"}} {}",
-                n(v)
+                "kasha_mirror_up_generations_total",
+                "counter",
+                "Local-origin generations mirror-up tried, by result (mirrored, deferred: retried next pass).",
             )?;
+            for (result, v) in [
+                ("mirrored", &c.mirror_up_mirrored),
+                ("deferred", &c.mirror_up_deferred),
+            ] {
+                writeln!(
+                    o,
+                    "kasha_mirror_up_generations_total{{result=\"{result}\"}} {}",
+                    n(v)
+                )?;
+            }
+            head(
+                o,
+                "kasha_mirror_up_paths_total",
+                "counter",
+                "Closure paths mirror-up checked, by result (uploaded, present: the remote already had it).",
+            )?;
+            for (result, v) in [
+                ("uploaded", &c.mirror_up_uploaded),
+                ("present", &c.mirror_up_present),
+            ] {
+                writeln!(
+                    o,
+                    "kasha_mirror_up_paths_total{{result=\"{result}\"}} {}",
+                    n(v)
+                )?;
+            }
         }
         head(
             o,
@@ -1593,6 +1599,7 @@ References: \n";
                 arrived: UNIX_EPOCH + std::time::Duration::from_secs(1_650_000_000),
             },
         );
+        app.status.lock().unwrap().mirror_up_loop = true;
         app.status.lock().unwrap().last_mirror_up =
             Some(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_100));
         app.counters.mirror_up_queued.store(3, Ordering::Relaxed);

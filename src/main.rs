@@ -622,6 +622,7 @@ fn mirror<'a>(
 
 fn up_loop(app: Arc<server::App>, s3: &S3Remote, sync_interval: u64) {
     let m = mirror(&app, s3, vec![]);
+    app.status.lock().unwrap().mirror_up_loop = true;
     loop {
         match m.up() {
             Ok(pending) => {

@@ -96,6 +96,17 @@ The command above needs S3 credentials and a signing key and was not run while w
 shellchecked at build time (`checks.kasha-cache-push`).
 :::
 
+### Upload store paths directly
+
+If the remote is missing specific paths you already have locally, pass those
+paths to `kasha upload --from-store` instead of staging a temporary cache with
+`--from`. Choose one input mode. The direct upload skips paths already present
+and sends only the paths you name. It does not recursively upload references
+or publish a generation manifest.
+
+For a new generation, make sure the complete closure is available remotely
+before publishing its manifest. See the [upload reference](../../reference/cli/kasha-upload/).
+
 ## Option B: the emit-manifest action
 
 When your workflow already signs and pushes (for example with `nix-fast-build --copy-to`), use the action to publish

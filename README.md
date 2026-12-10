@@ -235,9 +235,11 @@ pull on another node gated by the trusted public key.
 
 ## Prebuilt kasha
 
-CI publishes its `x86_64-linux`, `aarch64-linux` and `aarch64-darwin` check outputs — the binary among them — to the same remote cache,
-signed with a CI-only key and rooted under `roots/kasha/`, so kasha's own retention policy governs them. Pushes to
-`main` and same-repository pull requests publish; fork pull requests only read.
+CI signs check outputs, including the binary, with a CI-only key and publishes them to the remote cache.
+Generation manifests live under `roots/kasha/`.
+The GitHub-hosted `aarch64-linux` and `aarch64-darwin` jobs publish from `main` and same-repository pull requests.
+The `x86_64-linux` job runs on a self-hosted runner and publishes through the box from `main` only.
+Fork pull requests build without publishing and use GitHub-hosted `ubuntu-latest` for `x86_64-linux`.
 
 ```nix
 nix.settings = {
@@ -250,7 +252,7 @@ The CI key is deliberately separate from the remote cache's own signing key: a c
 objects, but nothing outside CI trusts them until you add the key above. Add it to the box's `KASHA_TRUSTED_KEYS` if you
 want the box to mirror kasha's build artifacts; leave it out and the box skips them.
 
-macOS builds are not published — CI has no darwin runner. `nix build .#kasha` builds the native package from source.
+Run `nix build .#kasha` to build the native package locally.
 
 ## Out of scope (deliberate, see docs/agents/handoff-rewrite.md)
 

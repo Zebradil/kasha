@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.24.2](https://github.com/Zebradil/kasha/compare/v0.24.1...v0.24.2) (2026-12-10)
+
+
+### Documentation
+
+* correct prebuilt kasha platforms ([#206](https://github.com/Zebradil/kasha/issues/206)) ([ccde8d7](https://github.com/Zebradil/kasha/commit/ccde8d71e278d027845b199ba31ab1fa61cea621))
+* explain direct kasha store uploads ([#208](https://github.com/Zebradil/kasha/issues/208)) ([cbdd600](https://github.com/Zebradil/kasha/commit/cbdd600150f4a28eae4bfc5099418601461d9b4e))
+* list box sweep and NixOS module ([#207](https://github.com/Zebradil/kasha/issues/207)) ([b73dcec](https://github.com/Zebradil/kasha/commit/b73dceccfa4e3daea21656f7f3b376e42ba8e81f))
+
 ## [0.24.1](https://github.com/Zebradil/kasha/compare/v0.24.0...v0.24.1) (2026-12-09)
 
 

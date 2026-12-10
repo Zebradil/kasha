@@ -235,9 +235,11 @@ pull on another node gated by the trusted public key.
 
 ## Prebuilt kasha
 
-CI publishes check outputs, including the binary, to the remote cache under `roots/kasha/` with a CI-only key.
+CI signs check outputs, including the binary, with a CI-only key and publishes them to the remote cache.
+Generation manifests live under `roots/kasha/`.
 The GitHub-hosted `aarch64-linux` and `aarch64-darwin` jobs publish from `main` and same-repository pull requests.
-The self-hosted `x86_64-linux` job publishes through the box from `main`. Fork pull requests build without publishing.
+The `x86_64-linux` job runs on a self-hosted runner and publishes through the box from `main` only.
+Fork pull requests build without publishing and use GitHub-hosted `ubuntu-latest` for `x86_64-linux`.
 
 ```nix
 nix.settings = {

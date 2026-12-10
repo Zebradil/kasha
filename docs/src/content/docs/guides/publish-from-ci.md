@@ -75,18 +75,6 @@ skipping both on pull requests from forks, which get no OIDC token for your pool
 The closure is written to disk twice, once in the Nix store and once in the temporary cache. Compression comes from
 `CACHE_STORE_PARAMS` alone, since the `s3://` URL is never passed to Nix.
 
-#### Upload store paths directly
-
-If the remote is missing specific paths you already have locally, pass those
-paths to `kasha upload --from-store` instead of staging a temporary cache with
-`--from`. Choose one input mode. The direct upload skips paths already present
-and sends only the paths you name. It does not recursively upload references
-or publish a generation manifest.
-
-For a new generation, make sure the complete closure is available remotely
-before publishing its manifest. See the [upload reference](../../reference/cli/kasha-upload/).
-
-
 :::caution[Unverified]
 The workflow above was not run from GitHub Actions while writing this page. The same push against a local endpoint,
 with a token from `gcloud auth application-default login`, uploaded every path and the manifest.
@@ -107,6 +95,17 @@ local push never lands in the `main` retention tier.
 The command above needs S3 credentials and a signing key and was not run while writing this page. The script is
 shellchecked at build time (`checks.kasha-cache-push`).
 :::
+
+### Upload store paths directly
+
+If the remote is missing specific paths you already have locally, pass those
+paths to `kasha upload --from-store` instead of staging a temporary cache with
+`--from`. Choose one input mode. The direct upload skips paths already present
+and sends only the paths you name. It does not recursively upload references
+or publish a generation manifest.
+
+For a new generation, make sure the complete closure is available remotely
+before publishing its manifest. See the [upload reference](../../reference/cli/kasha-upload/).
 
 ## Option B: the emit-manifest action
 

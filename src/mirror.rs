@@ -546,7 +546,7 @@ References: \n"
         let newest = report.newest[&("znix".to_string(), "main".to_string())];
         assert_eq!(
             newest.published,
-            humantime::parse_rfc3339("2026-08-20T10:00:00Z").unwrap()
+            crate::timestamp::parse_rfc3339("2026-08-20T10:00:00Z").unwrap()
         );
         assert!(m.counters.bytes_down_remote.load(Ordering::Relaxed) > 0);
         assert_eq!(m.counters.nars_down.get("xz"), 1);

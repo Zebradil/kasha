@@ -407,7 +407,7 @@ Deriver: {hash}-pkg-{c}.drv\n",
             .collect();
         let raw = serde_json::json!({
             "version": 3, "flake": "znix", "gen": manifest_gen, "branch": "main",
-            "attr": "x", "timestamp": humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
+            "attr": "x", "timestamp": crate::timestamp::format_rfc3339_seconds(SystemTime::now()),
             "closure": closure,
         })
         .to_string();

@@ -10,6 +10,7 @@ mod remote;
 mod retention;
 mod server;
 mod store;
+mod timestamp;
 mod upload;
 
 use anyhow::{Context, Result, bail};
@@ -448,9 +449,8 @@ fn main() -> Result<()> {
                 gen_id,
                 branch,
                 attr,
-                timestamp: timestamp.unwrap_or_else(|| {
-                    humantime::format_rfc3339_seconds(SystemTime::now()).to_string()
-                }),
+                timestamp: timestamp
+                    .unwrap_or_else(|| crate::timestamp::format_rfc3339_seconds(SystemTime::now())),
                 closure,
             };
             m.validate()?;

@@ -52,3 +52,15 @@ jobs:
       aws-access-key-id: ${{ secrets.KASHA_CI_ACCESS_KEY_ID }}
       aws-secret-access-key: ${{ secrets.KASHA_CI_SECRET_ACCESS_KEY }}
       box-token: ${{ secrets.KASHA_BOX_TOKEN }}
+
+  deny:
+    name: Audit dependencies
+    # Fork pull requests run on GitHub-hosted runners.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'homelab' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Nix
+        uses: zebradil/nix-ci/.github/actions/setup-nix@d90b3caf28486bf3ce16ff6d98f1f12da74feb38 # v6.1.0
+      - name: Check advisories, bans, licenses, and sources
+        run: nix develop --no-write-lock-file --command cargo deny --log-level warn --all-features check

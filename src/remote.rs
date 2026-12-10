@@ -325,7 +325,7 @@ impl Remote for S3Remote {
                 let t = c
                     .last_modified
                     .as_deref()
-                    .and_then(|s| humantime::parse_rfc3339(s).ok())
+                    .and_then(|s| crate::timestamp::parse_rfc3339(s).ok())
                     .unwrap_or_else(SystemTime::now);
                 out.push((c.key, t));
             }

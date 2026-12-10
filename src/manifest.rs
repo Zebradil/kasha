@@ -56,7 +56,7 @@ impl Manifest {
     }
 
     pub fn time(&self) -> Result<SystemTime> {
-        humantime::parse_rfc3339(&self.timestamp)
+        crate::timestamp::parse_rfc3339(&self.timestamp)
             .with_context(|| format!("manifest timestamp {:?}", self.timestamp))
     }
 }
@@ -162,7 +162,7 @@ impl Head {
     }
 
     pub fn time(&self) -> Result<SystemTime> {
-        humantime::parse_rfc3339(&self.timestamp)
+        crate::timestamp::parse_rfc3339(&self.timestamp)
             .with_context(|| format!("manifest timestamp {:?}", self.timestamp))
     }
 }

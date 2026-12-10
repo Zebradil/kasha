@@ -513,7 +513,7 @@ fn respond_get(app: &App, req: Request, path: &str) {
                 "store_bytes": app.store.disk_usage(),
                 "pending_mirror_up": st.pending_mirror_up,
                 "flakes": st.flakes.iter().map(|(f, (t, gaps))| {
-                    let t = humantime::format_rfc3339_seconds(*t).to_string();
+                    let t = crate::timestamp::format_rfc3339_seconds(*t);
                     (f.clone(), serde_json::json!({"last_sync": t, "gaps": gaps}))
                 }).collect::<serde_json::Map<_, _>>(),
             });

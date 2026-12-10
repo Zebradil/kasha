@@ -750,7 +750,7 @@ References: \n"
     }
 
     fn ts(now: SystemTime, days_ago: u64) -> String {
-        humantime::format_rfc3339_seconds(now - Duration::from_secs(days_ago * 86400)).to_string()
+        crate::timestamp::format_rfc3339_seconds(now - Duration::from_secs(days_ago * 86400))
     }
 
     #[test]

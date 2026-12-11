@@ -57,6 +57,13 @@ The sweep deletes, in one pass over a full bucket listing:
 Any object younger than the grace window (24 hours by default) is skipped and counted in `skipped_young`, so a push in
 flight is never swept before its manifest lands.
 
+A writer can also root a path it did not upload, because the cache already held it. That path may be old. Just before
+deleting, the sweep lists `roots/` again and keeps what manifests published since its listing name, counted in
+`rescued`. A real sweep also writes the sweep lease, `gc/sweep.json`. After `kasha emit` publishes a manifest during or
+shortly after a sweep, it waits for the sweep to finish, checks that the closure is still in the cache, and uploads the
+missing paths it holds locally (ADR-0019). Writers need read access to the bucket for this; without it, `emit` logs a
+warning and publishes unchecked.
+
 ## 3. Adjust retention if needed
 
 A generation is kept when it is among the `N` newest in its `(flake, branch, attr)` group, or younger than `M` weeks.

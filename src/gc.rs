@@ -5,8 +5,11 @@
 //! selector. Mark set = union of retained manifests' closure lists (no
 //! transitive narinfo walk); live nar keys come from retained narinfos'
 //! URL fields. A 24h grace window skips young objects, which — together
-//! with manifest-published-last ordering — makes the sweep race-safe and
-//! idempotent without a lock across processes.
+//! with manifest-published-last ordering — makes the sweep race-safe for
+//! what writers upload, and idempotent without a lock across processes. A
+//! writer that skips a path the remote holds roots an old object instead;
+//! for those the remote sweep re-reads the manifests before deleting and
+//! holds the sweep lease that `kasha emit` checks (ADR-0019).
 //!
 //! Under a cap (ADR-0013) the box keeps unlisted paths, those no retained
 //! manifest lists, by use instead: `evict` removes the least recently used
@@ -39,6 +42,8 @@ pub struct SweepReport {
     pub retained_manifests: usize,
     pub deleted: Vec<String>,
     pub skipped_young: usize,
+    /// Narinfos kept because a manifest published during the sweep lists them.
+    pub rescued: usize,
 }
 
 fn to_gen(id: String, m: &Manifest) -> Gen {
@@ -484,6 +489,28 @@ pub fn remote_sweep(
     grace: Duration,
     dry_run: bool,
 ) -> Result<SweepReport> {
+    if dry_run {
+        return sweep_remote(remote, policy, now, grace, true);
+    }
+    // Before the listing, so a writer whose manifest the listing misses sees
+    // the lease.
+    let mut lease = crate::lease::begin(remote, now)?;
+    let report = sweep_remote(remote, policy, now, grace, false);
+    // Also after a failed sweep: a lease left running makes every writer
+    // wait until it goes stale.
+    if let Err(e) = crate::lease::finish(remote, &mut lease, SystemTime::now()) {
+        tracing::warn!("{e:#}");
+    }
+    report
+}
+
+fn sweep_remote(
+    remote: &dyn Remote,
+    policy: &Policy,
+    now: SystemTime,
+    grace: Duration,
+    dry_run: bool,
+) -> Result<SweepReport> {
     // LIST the whole bucket first; roots/ decisions come after (race note in
     // module docs).
     let listing = remote.list("")?;
@@ -604,6 +631,7 @@ pub fn remote_sweep(
             kill(key.to_string(), *t, &mut report);
         }
     }
+    rescue_late_roots(remote, &roots, &mut report)?;
     if !dry_run {
         tracing::info!(deleted = report.deleted.len(), "remote sweep: deleting");
         remote.delete_many(&report.deleted)?;
@@ -612,10 +640,78 @@ pub fn remote_sweep(
         retained = report.retained_manifests,
         deleted = report.deleted.len(),
         skipped_young = report.skipped_young,
+        rescued = report.rescued,
         dry_run,
         "remote sweep done"
     );
     Ok(report)
+}
+
+/// Drops from `report.deleted` what manifests published since the listing
+/// root, with their NARs: a writer that found a path present roots it without
+/// uploading it again, so the path is old and the grace window does not
+/// cover it. Narrows the race to the deletes themselves; `kasha emit` closes
+/// the rest through the sweep lease.
+fn rescue_late_roots(
+    remote: &dyn Remote,
+    seen: &[(&str, SystemTime)],
+    report: &mut SweepReport,
+) -> Result<()> {
+    let seen: HashSet<&str> = seen.iter().map(|(k, _)| *k).collect();
+    let late: Vec<String> = remote
+        .list("roots/")?
+        .into_iter()
+        .map(|(k, _)| k)
+        .filter(|k| !seen.contains(k.as_str()))
+        .collect();
+    if late.is_empty() {
+        return Ok(());
+    }
+    // An unparseable late manifest is young, so this sweep keeps it anyway.
+    let marked: HashSet<String> = fan_out(
+        &late,
+        PROGRESS_EVERY,
+        "remote sweep: reading late manifests",
+        |key| Ok(remote.get(key)?.and_then(|b| Manifest::parse(&b).ok())),
+    )?
+    .into_iter()
+    .flatten()
+    .flat_map(|m| m.closure.into_iter().map(|p| store_hash_of(&p).to_string()))
+    .collect();
+    let rescued: Vec<String> = report
+        .deleted
+        .iter()
+        .filter_map(|k| k.strip_suffix(".narinfo"))
+        .filter(|h| marked.contains(*h))
+        .map(str::to_string)
+        .collect();
+    let nars: HashSet<String> = fan_out(
+        &rescued,
+        PROGRESS_EVERY,
+        "remote sweep: reading rescued narinfos",
+        |h| {
+            let Some(raw) = remote.get(&format!("{h}.narinfo"))? else {
+                return Ok(None);
+            };
+            Ok(crate::narinfo::NarInfo::parse(std::str::from_utf8(&raw)?)
+                .ok()
+                .map(|info| info.url))
+        },
+    )?
+    .into_iter()
+    .flatten()
+    .collect();
+    let narinfos: HashSet<String> = rescued.iter().map(|h| format!("{h}.narinfo")).collect();
+    report
+        .deleted
+        .retain(|k| !narinfos.contains(k) && !nars.contains(k));
+    report.rescued = rescued.len();
+    tracing::info!(
+        late_manifests = late.len(),
+        rescued = report.rescued,
+        "remote sweep: late manifests read"
+    );
+    Ok(())
 }
 
 /// One manifest under `roots/`, with the verdict `remote_sweep` would apply
@@ -882,6 +978,93 @@ References: \n"
             .collect();
         swept.sort();
         assert_eq!(dropped, swept);
+    }
+
+    /// A remote where a writer publishes `late` between the sweep's bucket
+    /// listing and its re-read of `roots/`.
+    struct LateRoots {
+        inner: FakeRemote,
+        late: std::sync::Mutex<Option<(String, Vec<u8>)>>,
+    }
+
+    impl Remote for LateRoots {
+        fn list(&self, prefix: &str) -> Result<Vec<(String, SystemTime)>> {
+            if prefix == "roots/"
+                && let Some((key, body)) = self.late.lock().unwrap().take()
+            {
+                self.inner.insert(&key, &body);
+            }
+            self.inner.list(prefix)
+        }
+        fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+            self.inner.get(key)
+        }
+        fn get_stream(&self, key: &str) -> Result<Option<Box<dyn std::io::Read + '_>>> {
+            self.inner.get_stream(key)
+        }
+        fn exists(&self, key: &str) -> Result<bool> {
+            self.inner.exists(key)
+        }
+        fn put(&self, key: &str, body: &[u8]) -> Result<()> {
+            self.inner.put(key, body)
+        }
+        fn delete(&self, key: &str) -> Result<()> {
+            self.inner.delete(key)
+        }
+    }
+
+    #[test]
+    fn remote_sweep_keeps_old_paths_a_manifest_published_mid_sweep_roots() {
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(100 * 86400);
+        let (ha, ia, na) = object('a', "pkg-a");
+        let (hb, ib, nb) = object('b', "pkg-b");
+        let remote = LateRoots {
+            inner: FakeRemote::default(),
+            // Roots pkg-a, which the writer found present and did not upload.
+            late: std::sync::Mutex::new(Some((
+                "roots/znix/main-2-x.json".into(),
+                manifest_at(
+                    "main-2-x",
+                    "main",
+                    &[format!("/nix/store/{ha}-pkg-a")],
+                    &ts(now, 0),
+                ),
+            ))),
+        };
+        for (h, i, n) in [(&ha, &ia, &na), (&hb, &ib, &nb)] {
+            remote
+                .inner
+                .insert_at(&format!("{h}.narinfo"), i.as_bytes(), old);
+            remote.inner.insert_at(&format!("nar/{h}.nar.xz"), n, old);
+        }
+
+        let report = remote_sweep(&remote, &Policy::remote(), now, GRACE, false).unwrap();
+        assert_eq!(report.rescued, 1);
+        let mut deleted = report.deleted.clone();
+        deleted.sort();
+        assert_eq!(
+            deleted,
+            vec![format!("{hb}.narinfo"), format!("nar/{hb}.nar.xz")]
+        );
+        let keys = remote.inner.keys();
+        assert!(keys.contains(&format!("{ha}.narinfo")));
+        assert!(keys.contains(&format!("nar/{ha}.nar.xz")));
+    }
+
+    #[test]
+    fn remote_sweep_holds_the_lease_and_a_dry_run_does_not() {
+        let now = SystemTime::now();
+        let remote = FakeRemote::default();
+        remote.insert_at("nar/orphan.nar.xz", b"X", now - Duration::from_secs(90000));
+        remote_sweep(&remote, &Policy::remote(), now, GRACE, true).unwrap();
+        assert!(!remote.keys().contains(&crate::lease::KEY.to_string()));
+
+        remote_sweep(&remote, &Policy::remote(), now, GRACE, false).unwrap();
+        let lease: crate::lease::Lease =
+            serde_json::from_slice(&remote.get(crate::lease::KEY).unwrap().unwrap()).unwrap();
+        assert_eq!(lease.started, crate::timestamp::format_rfc3339_seconds(now));
+        assert!(lease.finished.is_some());
     }
 
     #[test]

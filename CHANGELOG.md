@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.24.3](https://github.com/Zebradil/kasha/compare/v0.24.2...v0.24.3) (2026-12-11)
+
+
+### Fixes
+
+* **gc:** keep paths a manifest published mid-sweep roots ([#214](https://github.com/Zebradil/kasha/issues/214)) ([06bad4a](https://github.com/Zebradil/kasha/commit/06bad4aae3000f3062c3aaaa2f3f1a82941ea02b))
+
+
+### Documentation
+
+* show nix run as the default install tab ([#216](https://github.com/Zebradil/kasha/issues/216)) ([584ffb2](https://github.com/Zebradil/kasha/commit/584ffb29c3b3ae45e5e25371bec2bdefdfd2e6c4))
+
 ## [0.24.2](https://github.com/Zebradil/kasha/compare/v0.24.1...v0.24.2) (2026-12-10)
 
 

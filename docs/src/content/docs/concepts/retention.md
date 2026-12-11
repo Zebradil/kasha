@@ -37,9 +37,10 @@ Both sweeps are mark-and-sweep:
 2. Mark every store path in their closures. The mark set is the union of the listed paths; the sweep never walks
    narinfo references.
 3. Mark the NARs the marked narinfos point to.
-4. Delete every unmarked narinfo and NAR, except objects younger than the grace window (24 hours). The box sweep also
-   keeps the NAR of every narinfo it keeps, however old the NAR is, and under a size cap it keeps every unmarked
-   narinfo: [eviction](#unlisted-paths-and-the-size-cap) decides for those.
+4. Delete every unmarked narinfo and NAR, except objects younger than the grace window (24 hours). Both sweeps also
+   keep the NAR of every narinfo they keep, young ones included, however old the NAR is: store paths with the same
+   content share one NAR. Under a size cap the box sweep keeps every unmarked narinfo:
+   [eviction](#unlisted-paths-and-the-size-cap) decides for those.
 
 The remote sweep also deletes the manifests retention did not keep, and anything under `roots/` that is not a valid v3
 manifest. The box sweep deletes no manifests: mirror-down drops a local manifest once it disappears from the remote, so

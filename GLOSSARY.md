@@ -97,9 +97,9 @@ retention never treats its group as stale, so the newest one of every release st
 
 **Sweep lease**:
 The object `gc/sweep.json` in the remote cache, where a real remote sweep records when it
-started and finished. `kasha emit` reads it after publishing a manifest: when a sweep
-overlapped, the writer checks that its closure is still there and uploads what it holds of the
-missing paths, since a sweep may delete an old path a manifest published during it roots
+started and finished. `kasha emit` and box mirror-up read it after publishing a manifest: when
+a sweep overlapped, the writer checks that its closure is still there and uploads what it holds
+of the missing paths, since a sweep may delete an old path a manifest published during it roots
 (ADR-0019).
 _Avoid_: GC lock (writers never take it)
 

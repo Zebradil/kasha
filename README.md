@@ -215,7 +215,7 @@ push without manifest emission set up, since the box mirrors up only paths a man
   reaches the schedule only once the oci workflow has published it. Manifest and narinfo reads are one request per
   object, deletes go out in batches of up to 1000; progress is logged every 1000. Before deleting, it lists `roots/`
   again and keeps paths that manifests published since its listing name; a real sweep also holds the sweep lease,
-  which `kasha emit` checks to restore paths it rooted while a sweep ran (ADR-0019).
+  which `kasha emit` and box mirror-up check to restore paths rooted while a sweep ran (ADR-0019).
 
 ## Observability
 

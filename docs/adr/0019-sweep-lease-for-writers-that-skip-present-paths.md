@@ -16,27 +16,32 @@ bucket, every manifest that roots cache hits takes this route.
 **Decision.** Two parts.
 
 - **The sweep re-reads `roots/` just before deleting.** Manifests that the first listing did
-  not show mark their closures, and the sweep keeps those narinfos and their NARs, counted in
-  `rescued`. This narrows the window to the deletes themselves.
-- **A real sweep holds the sweep lease, and `kasha emit` checks it.** Before listing, the
+  not show — or whose timestamp changed since the listing — mark their closures, and the sweep
+  keeps those manifests, their narinfos, and their NARs (including old shared NARs named by a
+  young or newly uploaded narinfo), with rescued narinfos counted in `rescued`. This narrows
+  the window to the deletes themselves.
+- **A real sweep holds the sweep lease, and writers check it.** Before listing, the
   sweep writes `gc/sweep.json` with its start time, and after deleting, even after a failure,
-  it adds its finish time. A dry run writes nothing. After `kasha emit --to s3://…` publishes
-  its manifest, it reads the lease. While a sweep runs, it waits. A lease never marked
-  finished counts as running for 30 minutes at most, since a sweep takes minutes. When a sweep
-  overlapped, the writer checks that every closure path's narinfo is present and uploads the
-  missing ones it holds in its local store. A sweep overlapped when it started before the
-  manifest was published and finished less than an hour before it, the time a writer may take
-  from `kasha upload` to `kasha emit`, with 5 minutes of clock skew allowed on both sides.
-  Otherwise the writer checks nothing, so it pays one GET per emit outside the hour after a
-  sweep.
+  it adds its finish time. A dry run writes nothing. After `kasha emit --to s3://…` or box
+  mirror-up publishes its manifest, it reads the lease. While a sweep runs, it waits. A lease
+  never marked finished counts as running for 30 minutes at most (and as finished at
+  `started + 30m` once stale), since a sweep takes minutes. When a sweep overlapped, the writer
+  checks that every closure path's narinfo is present and uploads the missing ones it holds
+  (from the local Nix store for `kasha emit`, or the box's store for mirror-up). A sweep
+  overlapped when it started before the manifest was published and finished less than an hour
+  before it, the time a writer may take from upload to emit, with 5 minutes of clock skew
+  allowed on both sides. Otherwise the writer checks nothing, so it pays one GET per emit
+  outside the hour after a sweep.
 
-The check never fails the emit. A writer that cannot read the lease, such as one with
-create-only credentials, logs a warning and keeps today's behaviour. So does a writer whose
-missing paths are not in its local store: the next writer that finds them missing builds them.
+The check never fails the emit (or mirror-up). If reading the lease fails — for example,
+credentials scoped away from `gc/sweep.json`, or a transient error — the writer logs a warning
+and keeps today's behaviour (note that `kasha emit` already requires read access for the latest
+alias). So does a writer whose missing paths are not in its local store: the next writer that
+finds them missing builds them.
 
 **Consequence.** A sweep costs two more writes and one more `roots/` listing. A writer
 publishing during a sweep waits for it, which takes a minute or two on a bucket of tens of
-thousands of objects. The window that remains is a writer that cannot read the bucket, or
+thousands of objects. The window that remains is a writer that cannot read the lease, or
 does not hold the paths it roots.
 
 Considered: a lock that writers take before uploading and the sweep honours (rejected:

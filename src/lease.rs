@@ -6,8 +6,8 @@
 //! sweep that listed the bucket and read the manifests before the writer's
 //! manifest landed deletes it, and the manifest roots a path that is gone. A
 //! real sweep writes the lease before it lists and marks it finished after
-//! its deletes; `kasha emit` reads it after publishing, waits out a running
-//! sweep, and checks its closure when a sweep overlapped.
+//! its deletes; `kasha emit` and box mirror-up read it after publishing, wait
+//! out a running sweep, and check their closure when a sweep overlapped.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,7 @@ pub fn settle(
     now: &dyn Fn() -> SystemTime,
     sleep: &dyn Fn(Duration),
 ) -> Result<Option<Vec<String>>> {
+    let mut waited = false;
     let (started, finished) = loop {
         let Some(raw) = remote.get(KEY).context("reading the sweep lease")? else {
             return Ok(None);
@@ -72,14 +73,17 @@ pub fn settle(
         match lease.finished.as_deref().map(parse_rfc3339).transpose()? {
             Some(finished) => break (started, finished),
             None if now().duration_since(started).unwrap_or_default() < STALE => {
-                tracing::info!(
-                    started = lease.started,
-                    "a sweep is running; waiting for it"
-                );
+                if !waited {
+                    tracing::info!(
+                        started = lease.started,
+                        "a sweep is running; waiting for it"
+                    );
+                    waited = true;
+                }
                 sleep(POLL);
             }
-            // Killed mid-sweep: its deletes, if any, are done by now.
-            None => break (started, now()),
+            // Killed mid-sweep: its deletes, if any, were done by `started + STALE`.
+            None => break (started, started + STALE),
         }
     };
     // A sweep that listed after the manifest landed marked its closure; one
@@ -199,6 +203,18 @@ mod tests {
         remote.insert(KEY, &lease(now - STALE - Duration::from_secs(60), None));
         let got = settle(&remote, &closure(), now, &|| now, &never_sleeps).unwrap();
         assert_eq!(got, Some(vec![P.to_string()]));
+    }
+
+    #[test]
+    fn a_stale_lease_older_than_the_window_is_ignored() {
+        let remote = remote_with_q();
+        let now = SystemTime::now();
+        remote.insert(
+            KEY,
+            &lease(now - STALE - WINDOW - SKEW - Duration::from_secs(60), None),
+        );
+        let got = settle(&remote, &closure(), now, &|| now, &never_sleeps).unwrap();
+        assert_eq!(got, None);
     }
 
     #[test]

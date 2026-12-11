@@ -19,6 +19,11 @@ index lock.
 `KASHA_REENCODE` on, pushed and mirrored-down objects are not kept byte-identical as received
 either: their NAR is stored again as zstd and their narinfo replaced by the box's rendering.
 
+**Partly superseded by [ADR-0019](0019-sweep-lease-for-writers-that-skip-present-paths.md)** —
+the remote sweep no longer relies on the 24h grace window alone: it re-reads `roots/` before
+deleting and writes the sweep lease (`gc/sweep.json`), which `kasha emit` and box mirror-up
+check to restore skipped old paths deleted concurrently.
+
 Supersedes ADR-0002 (nix-native box store), ADR-0003 (roots-only manifests), and
 ADR-0006 (bash reusable tools). ADR-0001 (eager bidirectional replica) and ADR-0004
 (box holds no signing key) survive unchanged. Design record:

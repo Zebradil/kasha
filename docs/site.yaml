@@ -14,10 +14,12 @@ analytics:
 theme: porridge
 logo: { light: ./src/assets/logo.svg, dark: ./src/assets/logo-dark.svg }
 install:
+  - label: Nix (run)
+    code: nix run github:Zebradil/kasha -- --help
   - label: Docker
     # edge, not a release tag: the site is built from main, as edge is, and no `latest` tag is published.
     code: docker pull ghcr.io/zebradil/kasha-box:edge
-  - label: Nix
+  - label: Nix (profile)
     code: nix profile install github:Zebradil/kasha
   - label: Cargo
     code: cargo install --locked --git https://github.com/Zebradil/kasha

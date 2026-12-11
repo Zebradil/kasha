@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.24.4](https://github.com/Zebradil/kasha/compare/v0.24.3...v0.24.4) (2026-12-11)
+
+
+### Fixes
+
+* **gc:** keep NARs that young narinfos name ([#218](https://github.com/Zebradil/kasha/issues/218)) ([12931bb](https://github.com/Zebradil/kasha/commit/12931bb6566406706641c5506e56af624ae0c7d5))
+
 ## [0.24.3](https://github.com/Zebradil/kasha/compare/v0.24.2...v0.24.3) (2026-12-11)
 
 

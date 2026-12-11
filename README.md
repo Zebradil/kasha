@@ -213,7 +213,9 @@ push without manifest emission set up, since the box mirrors up only paths a man
   renamed attrs and one-off branches expire (ADR-0010); release tags (`v1.2.3`) never do (ADR-0014). `kasha ls` prints each generation's verdict without sweeping. `--dry-run`
   reports only. The workflow runs `ghcr.io/zebradil/kasha-box:edge` rather than building from source, so a gc change
   reaches the schedule only once the oci workflow has published it. Manifest and narinfo reads are one request per
-  object, deletes go out in batches of up to 1000; progress is logged every 1000.
+  object, deletes go out in batches of up to 1000; progress is logged every 1000. Before deleting, it lists `roots/`
+  again and protects the closures of new or changed manifests it sees. A manifest published after that check can
+  still lose objects to the sweep (ADR-0019).
 
 ## Observability
 

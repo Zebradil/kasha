@@ -46,7 +46,7 @@ kasha gc --remote 's3://znix-cache?endpoint=example.r2.cloudflarestorage.com&reg
 ```
 
 stdout lists one `would delete <key>` line per object; nothing is deleted. Progress and the summary go to stderr, with
-a progress line every 1000 objects. The summary logs `retained`, `deleted` and `skipped_young` counts.
+a progress line every 1000 objects. The summary logs `retained`, `deleted`, `skipped_young` and `rescued` counts.
 
 The sweep deletes, in one pass over a full bucket listing:
 
@@ -54,8 +54,11 @@ The sweep deletes, in one pass over a full bucket listing:
 - narinfos whose store path is in no retained manifest's closure;
 - NARs that no retained narinfo points to.
 
-Any object younger than the grace window (24 hours by default) is skipped and counted in `skipped_young`, so a push in
-flight is never swept before its manifest lands.
+The grace window (24 hours by default) protects young objects. Older objects may also be reused by a writer.
+Before deleting, the sweep lists `roots/` again. It keeps manifest keys that are new or have a changed modification
+time, their listed narinfos, and the NARs those narinfos name. The `rescued` count is the number of narinfos
+removed from the deletion list. A publication that the final listing misses can still lose its manifest or objects
+to a pending delete (ADR-0019).
 
 ## 3. Adjust retention if needed
 

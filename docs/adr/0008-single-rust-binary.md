@@ -19,6 +19,9 @@ index lock.
 `KASHA_REENCODE` on, pushed and mirrored-down objects are not kept byte-identical as received
 either: their NAR is stored again as zstd and their narinfo replaced by the box's rendering.
 
+[ADR-0019](0019-recheck-roots-before-remote-deletes.md) amends the remote sweep to recheck
+manifests before deleting old objects that a writer may have reused.
+
 Supersedes ADR-0002 (nix-native box store), ADR-0003 (roots-only manifests), and
 ADR-0006 (bash reusable tools). ADR-0001 (eager bidirectional replica) and ADR-0004
 (box holds no signing key) survive unchanged. Design record:

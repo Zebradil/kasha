@@ -4,9 +4,9 @@
 //! Both mark-sweep from surviving manifests via the shared retention
 //! selector. Mark set = union of retained manifests' closure lists (no
 //! transitive narinfo walk); live nar keys come from retained narinfos'
-//! URL fields. A 24h grace window skips young objects, which — together
-//! with manifest-published-last ordering — makes the sweep race-safe and
-//! idempotent without a lock across processes.
+//! URL fields. The grace window protects young objects. Writers can also
+//! reuse old objects already in the remote cache, so the remote sweep checks
+//! for late manifests before it starts deleting (ADR-0019).
 //!
 //! Under a cap (ADR-0013) the box keeps unlisted paths, those no retained
 //! manifest lists, by use instead: `evict` removes the least recently used
@@ -39,6 +39,8 @@ pub struct SweepReport {
     pub retained_manifests: usize,
     pub deleted: Vec<String>,
     pub skipped_young: usize,
+    /// Narinfos kept because a manifest published during the sweep lists them.
+    pub rescued: usize,
 }
 
 fn to_gen(id: String, m: &Manifest) -> Gen {
@@ -558,14 +560,7 @@ pub fn remote_sweep(
         &marked,
         PROGRESS_EVERY,
         "remote sweep: reading narinfos",
-        |h| {
-            let Some(raw) = remote.get(&format!("{h}.narinfo"))? else {
-                return Ok(None);
-            };
-            Ok(crate::narinfo::NarInfo::parse(std::str::from_utf8(&raw)?)
-                .ok()
-                .map(|info| info.url))
-        },
+        |h| remote_nar_url(remote, h),
     )?
     .into_iter()
     .flatten()
@@ -604,6 +599,9 @@ pub fn remote_sweep(
             kill(key.to_string(), *t, &mut report);
         }
     }
+    if !report.deleted.is_empty() {
+        rescue_late_roots(remote, &roots, &mut report)?;
+    }
     if !dry_run {
         tracing::info!(deleted = report.deleted.len(), "remote sweep: deleting");
         remote.delete_many(&report.deleted)?;
@@ -612,10 +610,82 @@ pub fn remote_sweep(
         retained = report.retained_manifests,
         deleted = report.deleted.len(),
         skipped_young = report.skipped_young,
+        rescued = report.rescued,
         dry_run,
         "remote sweep done"
     );
     Ok(report)
+}
+
+fn remote_nar_url(remote: &dyn Remote, hash: &str) -> Result<Option<String>> {
+    let Some(raw) = remote.get(&format!("{hash}.narinfo"))? else {
+        return Ok(None);
+    };
+    Ok(crate::narinfo::NarInfo::parse(std::str::from_utf8(&raw)?)
+        .ok()
+        .map(|info| info.url))
+}
+
+/// A late manifest can root old objects that the writer skipped uploading.
+fn rescue_late_roots(
+    remote: &dyn Remote,
+    seen: &[(&str, SystemTime)],
+    report: &mut SweepReport,
+) -> Result<()> {
+    let seen: HashMap<&str, SystemTime> = seen.iter().copied().collect();
+    let late: Vec<String> = remote
+        .list("roots/")?
+        .into_iter()
+        .filter(|(k, t)| seen.get(k.as_str()) != Some(t))
+        .map(|(k, _)| k)
+        .collect();
+    if late.is_empty() {
+        return Ok(());
+    }
+    // An unparseable late manifest is young, so this sweep keeps it anyway.
+    let marked: HashSet<String> = fan_out(
+        &late,
+        PROGRESS_EVERY,
+        "remote sweep: reading late manifests",
+        |key| Ok(remote.get(key)?.and_then(|b| Manifest::parse(&b).ok())),
+    )?
+    .into_iter()
+    .flatten()
+    .flat_map(|m| m.closure.into_iter().map(|p| store_hash_of(&p).to_string()))
+    .collect();
+    // A narinfo absent at the first listing may now name an old shared NAR,
+    // even if its store path was already marked.
+    let nars: HashSet<String> = if report.deleted.iter().any(|k| k.starts_with("nar/")) {
+        let to_read: Vec<&String> = marked.iter().collect();
+        fan_out(
+            &to_read,
+            PROGRESS_EVERY,
+            "remote sweep: reading rescued narinfos",
+            |h| remote_nar_url(remote, h),
+        )?
+        .into_iter()
+        .flatten()
+        .collect()
+    } else {
+        HashSet::new()
+    };
+    let late_roots: HashSet<&str> = late.iter().map(String::as_str).collect();
+    report.deleted.retain(|key| {
+        if key
+            .strip_suffix(".narinfo")
+            .is_some_and(|h| marked.contains(h))
+        {
+            report.rescued += 1;
+            return false;
+        }
+        !late_roots.contains(key.as_str()) && !nars.contains(key)
+    });
+    tracing::info!(
+        late_manifests = late.len(),
+        rescued = report.rescued,
+        "remote sweep: late manifests read"
+    );
+    Ok(())
 }
 
 /// One manifest under `roots/`, with the verdict `remote_sweep` would apply
@@ -882,6 +952,193 @@ References: \n"
             .collect();
         swept.sort();
         assert_eq!(dropped, swept);
+    }
+
+    /// A remote where a writer publishes `late` between the sweep's bucket
+    /// listing and its re-read of `roots/`.
+    struct LateRoots {
+        inner: FakeRemote,
+        late: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
+    }
+
+    impl Remote for LateRoots {
+        fn list(&self, prefix: &str) -> Result<Vec<(String, SystemTime)>> {
+            if prefix == "roots/" {
+                for (key, body) in self.late.lock().unwrap().drain(..) {
+                    self.inner.insert(&key, &body);
+                }
+            }
+            self.inner.list(prefix)
+        }
+        fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+            self.inner.get(key)
+        }
+        fn get_stream(&self, key: &str) -> Result<Option<Box<dyn std::io::Read + '_>>> {
+            self.inner.get_stream(key)
+        }
+        fn exists(&self, key: &str) -> Result<bool> {
+            self.inner.exists(key)
+        }
+        fn put(&self, key: &str, body: &[u8]) -> Result<()> {
+            self.inner.put(key, body)
+        }
+        fn delete(&self, key: &str) -> Result<()> {
+            self.inner.delete(key)
+        }
+    }
+
+    #[test]
+    fn remote_sweep_keeps_old_paths_a_manifest_published_mid_sweep_roots() {
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(100 * 86400);
+        let (ha, ia, na) = object('a', "pkg-a");
+        let (hb, ib, nb) = object('b', "pkg-b");
+        let remote = LateRoots {
+            inner: FakeRemote::default(),
+            // Roots pkg-a, which the writer found present and did not upload.
+            late: std::sync::Mutex::new(vec![(
+                "roots/znix/main-2-x.json".into(),
+                manifest_at(
+                    "main-2-x",
+                    "main",
+                    &[format!("/nix/store/{ha}-pkg-a")],
+                    &ts(now, 0),
+                ),
+            )]),
+        };
+        for (h, i, n) in [(&ha, &ia, &na), (&hb, &ib, &nb)] {
+            remote
+                .inner
+                .insert_at(&format!("{h}.narinfo"), i.as_bytes(), old);
+            remote.inner.insert_at(&format!("nar/{h}.nar.xz"), n, old);
+        }
+
+        let report = remote_sweep(&remote, &Policy::remote(), now, GRACE, false).unwrap();
+        assert_eq!(report.rescued, 1);
+        let mut deleted = report.deleted.clone();
+        deleted.sort();
+        assert_eq!(
+            deleted,
+            vec![format!("{hb}.narinfo"), format!("nar/{hb}.nar.xz")]
+        );
+        let keys = remote.inner.keys();
+        assert!(keys.contains(&format!("{ha}.narinfo")));
+        assert!(keys.contains(&format!("nar/{ha}.nar.xz")));
+    }
+
+    #[test]
+    fn remote_sweep_keeps_an_old_shared_nar_of_a_young_narinfo_rooted_mid_sweep() {
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(100 * 86400);
+        let (ha, ia, na) = object('a', "pkg-a");
+        let shared = "nar/shared.nar.xz";
+        let ia = ia.replace(&format!("nar/{ha}.nar.xz"), shared);
+        let remote = LateRoots {
+            inner: FakeRemote::default(),
+            late: std::sync::Mutex::new(vec![(
+                "roots/znix/main-2-x.json".into(),
+                manifest_at(
+                    "main-2-x",
+                    "main",
+                    &[format!("/nix/store/{ha}-pkg-a")],
+                    &ts(now, 0),
+                ),
+            )]),
+        };
+        // Young narinfo (skipped by grace, so not in `report.deleted`) naming
+        // an old shared NAR (past grace, scheduled for deletion).
+        remote
+            .inner
+            .insert_at(&format!("{ha}.narinfo"), ia.as_bytes(), now);
+        remote.inner.insert_at(shared, &na, old);
+
+        let report = remote_sweep(&remote, &Policy::remote(), now, GRACE, false).unwrap();
+        assert!(report.deleted.is_empty(), "deleted {:?}", report.deleted);
+        assert!(remote.inner.keys().contains(&shared.to_string()));
+    }
+
+    #[test]
+    fn remote_sweep_keeps_an_overwritten_manifest_and_its_closure() {
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(100 * 86400);
+        let (ha, ia, na) = object('a', "pkg-a");
+        let (hb, ib, nb) = object('b', "pkg-b");
+        let remote = LateRoots {
+            inner: FakeRemote::default(),
+            // Overwrites the dropped manifest with a newer timestamp rooting pkg-a.
+            late: std::sync::Mutex::new(vec![(
+                "roots/znix/feat-1-x.json".into(),
+                manifest_at(
+                    "feat-1-x",
+                    "feature",
+                    &[format!("/nix/store/{ha}-pkg-a")],
+                    &ts(now, 0),
+                ),
+            )]),
+        };
+        for (h, i, n) in [(&ha, &ia, &na), (&hb, &ib, &nb)] {
+            remote
+                .inner
+                .insert_at(&format!("{h}.narinfo"), i.as_bytes(), old);
+            remote.inner.insert_at(&format!("nar/{h}.nar.xz"), n, old);
+        }
+        // feat-1-x is dropped at the first listing (second-newest in feature);
+        // feat-2-x is retained.
+        remote.inner.insert_at(
+            "roots/znix/feat-1-x.json",
+            &manifest_at(
+                "feat-1-x",
+                "feature",
+                &[format!("/nix/store/{ha}-pkg-a")],
+                &ts(now, 100),
+            ),
+            old,
+        );
+        remote.inner.insert_at(
+            "roots/znix/feat-2-x.json",
+            &manifest_at(
+                "feat-2-x",
+                "feature",
+                &[format!("/nix/store/{hb}-pkg-b")],
+                &ts(now, 50),
+            ),
+            old,
+        );
+
+        let report = remote_sweep(&remote, &Policy::remote(), now, GRACE, false).unwrap();
+        assert!(report.deleted.is_empty(), "deleted {:?}", report.deleted);
+        let keys = remote.inner.keys();
+        assert!(keys.contains(&"roots/znix/feat-1-x.json".to_string()));
+        assert!(keys.contains(&format!("{ha}.narinfo")));
+        assert!(keys.contains(&format!("nar/{ha}.nar.xz")));
+    }
+
+    #[test]
+    fn remote_sweep_reads_a_late_narinfo_for_an_already_rooted_path() {
+        let now = SystemTime::now();
+        let old = now - GRACE - Duration::from_secs(1);
+        let (hash, info, nar) = object('a', "pkg-a");
+        let closure = [format!("/nix/store/{hash}-pkg-a")];
+        let nar_key = format!("nar/{hash}.nar.xz");
+        let remote = LateRoots {
+            inner: FakeRemote::default(),
+            late: std::sync::Mutex::new(vec![
+                (format!("{hash}.narinfo"), info.into_bytes()),
+                (
+                    "roots/znix/main-2-x.json".into(),
+                    manifest_at("main-2-x", "main", &closure, &ts(now, 0)),
+                ),
+            ]),
+        };
+        remote.inner.insert(
+            "roots/znix/main-1-x.json",
+            &manifest_at("main-1-x", "main", &closure, &ts(now, 1)),
+        );
+        remote.inner.insert_at(&nar_key, &nar, old);
+
+        let report = remote_sweep(&remote, &Policy::remote(), now, GRACE, false).unwrap();
+        assert_eq!(report.rescued, 0);
+        assert!(remote.exists(&nar_key).unwrap());
     }
 
     #[test]

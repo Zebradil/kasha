@@ -4,9 +4,10 @@
 //! Both mark-sweep from surviving manifests via the shared retention
 //! selector. Mark set = union of retained manifests' closure lists (no
 //! transitive narinfo walk); live nar keys come from the URL fields of the
-//! narinfos a sweep keeps, young ones included. The grace window protects young objects. Writers can also
-//! reuse old objects already in the remote cache, so the remote sweep checks
-//! for late manifests before it starts deleting (ADR-0019).
+//! narinfos a sweep keeps, young ones included. The grace window protects
+//! young objects. Writers can also reuse old objects already in the remote
+//! cache, so the remote sweep checks for late manifests before it starts
+//! deleting (ADR-0019).
 //!
 //! Under a cap (ADR-0013) the box keeps unlisted paths, those no retained
 //! manifest lists, by use instead: `evict` removes the least recently used
@@ -26,7 +27,7 @@ use crate::store::Store;
 
 pub const GRACE: Duration = Duration::from_secs(24 * 3600);
 
-/// A remote sweep reads one object per retained narinfo, so a large bucket runs
+/// A remote sweep reads one object per narinfo it keeps, so a large bucket runs
 /// for minutes even fanned out. Report progress this often to keep a slow sweep
 /// distinguishable from a wedged one.
 const PROGRESS_EVERY: usize = 1000;
@@ -553,11 +554,10 @@ pub fn remote_sweep(
     // young (the only per-object reads). A young narinfo can share an old NAR
     // with a swept one, so grace alone would leave it pointing at nothing.
     // Each read is an independent round trip, so fan them out.
+    let young = |t: SystemTime| now.duration_since(t).unwrap_or(Duration::ZERO) < grace;
     let kept: Vec<&str> = narinfos
         .iter()
-        .filter(|(h, t)| {
-            mark.contains(h) || now.duration_since(*t).unwrap_or(Duration::ZERO) < grace
-        })
+        .filter(|(h, t)| mark.contains(h) || young(*t))
         .map(|(h, _)| *h)
         .collect();
     let live_nars: HashSet<String> = fan_out(
@@ -578,7 +578,7 @@ pub fn remote_sweep(
     // Collect first, delete after: batched deletes need the whole set, and a
     // sweep that dies mid-delete is picked up by the next run either way.
     let kill = |key: String, t: SystemTime, report: &mut SweepReport| {
-        if now.duration_since(t).unwrap_or(Duration::ZERO) < grace {
+        if young(t) {
             report.skipped_young += 1;
             return;
         }
@@ -1031,32 +1031,34 @@ References: \n"
     }
 
     #[test]
-    fn remote_sweep_keeps_an_old_shared_nar_of_a_young_narinfo_rooted_mid_sweep() {
+    fn remote_sweep_keeps_an_old_shared_nar_a_narinfo_published_mid_sweep_names() {
         let now = SystemTime::now();
         let old = now - Duration::from_secs(100 * 86400);
         let (ha, ia, na) = object('a', "pkg-a");
         let shared = "nar/shared.nar.xz";
         let ia = ia.replace(&format!("nar/{ha}.nar.xz"), shared);
+        // A writer publishes the narinfo, then the manifest, after the bucket
+        // listing: only the recheck of `roots/` sees them, while the old NAR
+        // they reuse is already scheduled for deletion.
         let remote = LateRoots {
             inner: FakeRemote::default(),
-            late: std::sync::Mutex::new(vec![(
-                "roots/znix/main-2-x.json".into(),
-                manifest_at(
-                    "main-2-x",
-                    "main",
-                    &[format!("/nix/store/{ha}-pkg-a")],
-                    &ts(now, 0),
+            late: std::sync::Mutex::new(vec![
+                (format!("{ha}.narinfo"), ia.into_bytes()),
+                (
+                    "roots/znix/main-2-x.json".into(),
+                    manifest_at(
+                        "main-2-x",
+                        "main",
+                        &[format!("/nix/store/{ha}-pkg-a")],
+                        &ts(now, 0),
+                    ),
                 ),
-            )]),
+            ]),
         };
-        // Young narinfo (skipped by grace, so not in `report.deleted`) naming
-        // an old shared NAR (past grace, scheduled for deletion).
-        remote
-            .inner
-            .insert_at(&format!("{ha}.narinfo"), ia.as_bytes(), now);
         remote.inner.insert_at(shared, &na, old);
 
         let report = remote_sweep(&remote, &Policy::remote(), now, GRACE, false).unwrap();
+        assert!(remote.late.lock().unwrap().is_empty(), "recheck never ran");
         assert!(report.deleted.is_empty(), "deleted {:?}", report.deleted);
         assert!(remote.inner.keys().contains(&shared.to_string()));
     }
@@ -1078,6 +1080,8 @@ References: \n"
 
         let report = remote_sweep(&remote, &Policy::remote(), now, GRACE, false).unwrap();
         assert_eq!(report.deleted, vec![format!("{ha}.narinfo")]);
+        // Only the young narinfo hits grace; the old NAR stays because it names it.
+        assert_eq!(report.skipped_young, 1);
         assert!(remote.keys().contains(&format!("{hb}.narinfo")));
         assert!(remote.keys().contains(&shared.to_string()));
     }

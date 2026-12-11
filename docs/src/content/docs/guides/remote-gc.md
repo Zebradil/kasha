@@ -54,15 +54,11 @@ The sweep deletes, in one pass over a full bucket listing:
 - narinfos whose store path is in no retained manifest's closure;
 - NARs that no retained narinfo points to.
 
-Any object younger than the grace window (24 hours by default) is skipped and counted in `skipped_young`, so a push in
-flight is never swept before its manifest lands.
-
-A writer can also root a path it did not upload, because the cache already held it. That path may be old. Just before
-deleting, the sweep lists `roots/` again and keeps what manifests published or overwritten since its listing name,
-counted in `rescued`. A real sweep also writes the sweep lease, `gc/sweep.json`. After `kasha emit` or box mirror-up
-publishes a manifest during or shortly after a sweep, it waits for the sweep to finish, checks that the closure is still
-in the cache, and uploads the missing paths it holds locally (ADR-0019). If reading the lease fails, the writer logs a
-warning without failing the publish.
+The grace window (24 hours by default) protects young objects. Older objects may also be reused by a writer.
+Before deleting, the sweep lists `roots/` again. It keeps manifest keys that are new or have a changed modification
+time, their listed narinfos, and the NARs those narinfos name. The `rescued` count is the number of narinfos
+removed from the deletion list. A publication that the final listing misses can still lose its manifest or objects
+to a pending delete (ADR-0019).
 
 ## 3. Adjust retention if needed
 

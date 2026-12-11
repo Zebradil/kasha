@@ -338,15 +338,35 @@ impl Mirror<'_> {
                     .fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            self.upload_path(hash)?;
+            // The remote cache gets zstd, or every box that mirrors the path
+            // down re-encodes it again. A path it cannot re-encode goes up
+            // as it is.
+            if let Some(r) = self.reencode {
+                r.path(self.store, hash, true);
+            }
+            let raw = self
+                .store
+                .read_narinfo(hash)?
+                .context("indexed narinfo vanished")?;
+            let info = NarInfo::parse(&raw)?;
+            // ponytail: nar buffered in memory; stream the upload if local
+            // pushes ever carry multi-GB nars.
+            let file = info.url.strip_prefix("nar/").context("nar URL")?;
+            let nar = std::fs::read(self.store.nar_path(file)?)
+                .with_context(|| format!("local nar {file}"))?;
+            self.remote.put(&info.url, &nar)?;
+            self.counters
+                .bytes_up
+                .fetch_add(nar.len() as u64, Ordering::Relaxed);
+            self.remote.put(&key, raw.as_bytes())?; // nar first, narinfo second
+            self.counters
+                .mirror_up_uploaded
+                .fetch_add(1, Ordering::Relaxed);
+            tracing::info!(hash, "mirrored up");
         }
         // Manifest last: readers/GC only see complete generations.
         self.remote
             .put(&manifest_key(&m.flake, &m.gen_id), manifest_raw)?;
-        let published = SystemTime::now();
-        // Before `mark_mirrored`, so box GC keeps the generation's paths on
-        // disk if we wait out a sweep and need to re-upload any it deleted.
-        self.repair_after_sweep(&m.closure, published);
         self.store
             .mark_mirrored(&m.flake, &m.gen_id, manifest_raw)?;
         tracing::info!(flake = m.flake, gen = m.gen_id, "generation mirrored up");
@@ -354,74 +374,6 @@ impl Mirror<'_> {
         // unmirrored, which would re-upload it and pin its closure in box GC.
         self.publish_alias(m, manifest_raw);
         Ok(())
-    }
-
-    fn upload_path(&self, hash: &str) -> Result<()> {
-        // The remote cache gets zstd, or every box that mirrors the path
-        // down re-encodes it again. A path it cannot re-encode goes up
-        // as it is.
-        if let Some(r) = self.reencode {
-            r.path(self.store, hash, true);
-        }
-        let raw = self
-            .store
-            .read_narinfo(hash)?
-            .context("indexed narinfo vanished")?;
-        let info = NarInfo::parse(&raw)?;
-        // ponytail: nar buffered in memory; stream the upload if local
-        // pushes ever carry multi-GB nars.
-        let file = info.url.strip_prefix("nar/").context("nar URL")?;
-        let nar = std::fs::read(self.store.nar_path(file)?)
-            .with_context(|| format!("local nar {file}"))?;
-        let key = format!("{hash}.narinfo");
-        self.remote.put(&info.url, &nar)?;
-        self.counters
-            .bytes_up
-            .fetch_add(nar.len() as u64, Ordering::Relaxed);
-        self.remote.put(&key, raw.as_bytes())?; // nar first, narinfo second
-        self.counters
-            .mirror_up_uploaded
-            .fetch_add(1, Ordering::Relaxed);
-        tracing::info!(hash, "mirrored up");
-        Ok(())
-    }
-
-    /// Re-uploads closure paths a concurrent remote sweep deleted (ADR-0019).
-    /// Best-effort: the manifest is already on the remote, so a failure here
-    /// is logged rather than leaving the generation unmirrored.
-    fn repair_after_sweep(&self, closure: &[String], published: SystemTime) {
-        let missing = match crate::lease::settle(
-            self.remote,
-            closure,
-            published,
-            &SystemTime::now,
-            &std::thread::sleep,
-        ) {
-            Ok(None) => return,
-            Ok(Some(missing)) => missing,
-            Err(e) => {
-                tracing::warn!("cannot check the closure against a concurrent sweep: {e:#}");
-                return;
-            }
-        };
-        let mut uploaded = 0;
-        for path in &missing {
-            let hash = store_hash_of(path);
-            match self.upload_path(hash) {
-                Ok(()) => uploaded += 1,
-                Err(e) => tracing::warn!(
-                    hash,
-                    error = format!("{e:#}"),
-                    "re-uploading path a concurrent sweep deleted"
-                ),
-            }
-        }
-        if uploaded > 0 {
-            tracing::info!(
-                paths = uploaded,
-                "re-uploaded paths a concurrent sweep deleted"
-            );
-        }
     }
 
     fn publish_alias(&self, m: &Manifest, raw: &[u8]) {
@@ -1166,79 +1118,6 @@ References: \n"
         assert_eq!(m.up().unwrap(), 0);
         assert!(!fake.exists("latest/znix/main/x.json").unwrap());
         assert!(m.alias_pending.borrow().is_empty());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn up_reuploads_a_skipped_path_deleted_by_a_concurrent_sweep() {
-        struct SweptMidPush<'a> {
-            inner: &'a FakeRemote,
-            victim: String,
-        }
-        impl Remote for SweptMidPush<'_> {
-            fn list(&self, p: &str) -> Result<Vec<(String, SystemTime)>> {
-                self.inner.list(p)
-            }
-            fn get(&self, k: &str) -> Result<Option<Vec<u8>>> {
-                self.inner.get(k)
-            }
-            fn get_stream(&self, k: &str) -> Result<Option<Box<dyn Read + '_>>> {
-                self.inner.get_stream(k)
-            }
-            fn exists(&self, k: &str) -> Result<bool> {
-                self.inner.exists(k)
-            }
-            fn put(&self, k: &str, b: &[u8]) -> Result<()> {
-                self.inner.put(k, b)?;
-                if k.starts_with("roots/") {
-                    // Simulate a sweep that finished deleting the skipped path
-                    // just as the manifest landed.
-                    self.inner.delete(&self.victim)?;
-                    let now = SystemTime::now();
-                    let lease = serde_json::to_vec(&crate::lease::Lease {
-                        started: crate::timestamp::format_rfc3339_seconds(
-                            now - Duration::from_secs(60),
-                        ),
-                        finished: Some(crate::timestamp::format_rfc3339_seconds(now)),
-                    })?;
-                    self.inner.insert(crate::lease::KEY, &lease);
-                }
-                Ok(())
-            }
-            fn delete(&self, k: &str) -> Result<()> {
-                self.inner.delete(k)
-            }
-        }
-
-        let (sk, pk) = keypair();
-        let keys = [pk];
-        let dir = tmp();
-        let store = Store::open(&dir).unwrap();
-        let fake = FakeRemote::default();
-
-        let (ha, ia, na) = object(&sk, 'a', "pkg-a");
-        store.put_nar(&format!("{ha}.nar.xz"), &na[..]).unwrap();
-        store
-            .put_narinfo(&NarInfo::parse(&ia).unwrap(), ia.as_bytes())
-            .unwrap();
-        let mbytes = manifest("local-1-x", "main", &[&format!("/nix/store/{ha}-pkg-a")]);
-        store
-            .put_manifest(&Manifest::parse(&mbytes).unwrap(), &mbytes)
-            .unwrap();
-        store.mark_local_origin("znix", "local-1-x").unwrap();
-
-        // Already present on the remote, so mirror-up skips uploading it initially.
-        fake.insert(&format!("{ha}.narinfo"), ia.as_bytes());
-        let remote = SweptMidPush {
-            inner: &fake,
-            victim: format!("{ha}.narinfo"),
-        };
-
-        let m = mirror(&store, &remote, &keys);
-        assert_eq!(m.up().unwrap(), 0);
-        assert!(store.is_mirrored("znix", "local-1-x"));
-        assert!(fake.exists(&format!("{ha}.narinfo")).unwrap());
-        assert!(fake.exists(&format!("nar/{ha}.nar.xz")).unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 

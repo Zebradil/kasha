@@ -48,15 +48,10 @@ the next sync never fetches back what a sweep deleted.
 
 ## Safety without locks
 
-Writers publish a manifest after every path it lists, and the grace window skips any object younger than 24 hours. A
-sweep running during a push therefore leaves the push's objects alone until the manifest lands and marks them. Re-running
-a sweep is harmless: it deletes what the previous run missed.
-
-A writer can also skip uploading an old path the remote cache already holds. To keep a remote sweep from deleting it
-between the skip and the manifest landing, the remote sweep re-reads `roots/` right before deleting and keeps anything
-late manifests name, and records a **sweep lease** (`gc/sweep.json`). When a sweep overlapped, `kasha emit` and box
-mirror-up wait for it to finish, check that their closure is still present, and re-upload any missing paths they hold
-(ADR-0019).
+Writers publish the manifest after uploading its closure. The grace window protects young objects, but a writer
+can reuse an old narinfo or a shared NAR already in the remote cache. Before deleting, the remote sweep lists
+`roots/` again and protects the closures of new or changed manifests it sees. A writer that publishes after
+this check can still lose a reused object (ADR-0019).
 
 Every narinfo written to the box makes the NAR it names young, and inside `kasha serve` each NAR removal is decided
 under the same lock as that write. So a sweep or an eviction pass never removes a NAR that gained a narinfo after it

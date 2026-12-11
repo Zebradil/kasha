@@ -1,6 +1,5 @@
 mod gc;
 mod gcp;
-mod lease;
 mod manifest;
 mod mirror;
 mod narinfo;
@@ -286,43 +285,6 @@ fn parse_keys(s: &str) -> Result<Vec<PubKey>> {
     Ok(keys)
 }
 
-/// Re-uploads closure paths a concurrent remote sweep deleted (ADR-0019).
-/// Never fails the emit: the manifest is published, and a path this host
-/// cannot restore is rebuilt by the next writer that finds it missing.
-fn repair_after_sweep(remote: &S3Remote, closure: &[String], published: SystemTime) {
-    let missing = match lease::settle(
-        remote,
-        closure,
-        published,
-        &SystemTime::now,
-        &std::thread::sleep,
-    ) {
-        Ok(None) => return,
-        Ok(Some(missing)) => missing,
-        Err(e) => {
-            // A writer without read access lands here too.
-            tracing::warn!("cannot check the closure against a concurrent sweep: {e:#}");
-            return;
-        }
-    };
-    let (local, gone): (Vec<String>, Vec<String>) = missing
-        .into_iter()
-        .partition(|p| std::path::Path::new(p).exists());
-    if !local.is_empty() {
-        match upload::upload_store(&local, remote) {
-            Ok(n) => tracing::info!(paths = n, "re-uploaded paths a concurrent sweep deleted"),
-            Err(e) => tracing::warn!("re-uploading paths a concurrent sweep deleted: {e:#}"),
-        }
-    }
-    if !gone.is_empty() {
-        tracing::warn!(
-            paths = gone.len(),
-            first = gone[0],
-            "a concurrent sweep deleted paths this host does not hold; they are rebuilt when next needed"
-        );
-    }
-}
-
 fn main() -> Result<()> {
     use std::io::IsTerminal;
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -500,10 +462,8 @@ fn main() -> Result<()> {
                 Some(url) if url.starts_with("s3://") => {
                     let remote = S3Remote::from_url(url)?;
                     remote.put(&key, &bytes)?;
-                    let published = SystemTime::now();
                     manifest::publish_latest(&remote, &m, &bytes)?;
                     tracing::info!(key, "manifest published to remote cache");
-                    repair_after_sweep(&remote, &m.closure, published);
                 }
                 Some(url) if url.starts_with("http") => {
                     let token = std::env::var("KASHA_TOKEN")

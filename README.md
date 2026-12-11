@@ -214,8 +214,8 @@ push without manifest emission set up, since the box mirrors up only paths a man
   reports only. The workflow runs `ghcr.io/zebradil/kasha-box:edge` rather than building from source, so a gc change
   reaches the schedule only once the oci workflow has published it. Manifest and narinfo reads are one request per
   object, deletes go out in batches of up to 1000; progress is logged every 1000. Before deleting, it lists `roots/`
-  again and keeps paths that manifests published since its listing name; a real sweep also holds the sweep lease,
-  which `kasha emit` and box mirror-up check to restore paths rooted while a sweep ran (ADR-0019).
+  again and protects the closures of new or changed manifests it sees. A manifest published after that check can
+  still lose objects to the sweep (ADR-0019).
 
 ## Observability
 

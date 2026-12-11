@@ -52,7 +52,7 @@ The sweep deletes, in one pass over a full bucket listing:
 
 - manifests under `roots/` that retention does not keep, and any object there that is not a valid v3 manifest;
 - narinfos whose store path is in no retained manifest's closure;
-- NARs that no retained narinfo points to.
+- NARs that no narinfo the sweep keeps points to, retained or young: paths with the same content share a NAR.
 
 The grace window (24 hours by default) protects young objects. Older objects may also be reused by a writer.
 Before deleting, the sweep lists `roots/` again. It keeps manifest keys that are new or have a changed modification

@@ -1,6 +1,6 @@
 [package]
 name = "kasha"
-version = "0.24.4"
+version = "1.0.0"
 edition = "2024"
 publish = false
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.0.0](https://github.com/Zebradil/kasha/compare/v0.24.4...v1.0.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **manifest:** latest alias for slashed flake ids; default flake id to host/owner/repo ([#230](https://github.com/Zebradil/kasha/issues/230))
+
+### Features
+
+* **manifest:** latest alias for slashed flake ids; default flake id to host/owner/repo ([#230](https://github.com/Zebradil/kasha/issues/230)) ([752f344](https://github.com/Zebradil/kasha/commit/752f344a42d75f39e2f2e3a45f386760f1eb7e22))
+* **serve:** warn when pull-through runs uncapped without a remote ([#225](https://github.com/Zebradil/kasha/issues/225)) ([f8ab264](https://github.com/Zebradil/kasha/commit/f8ab264530abadb7f4b38d221b7ec7e359649c41))
+
+
+### Fixes
+
+* **manifest:** address review of the slashed-flake alias ([#231](https://github.com/Zebradil/kasha/issues/231)) ([559b901](https://github.com/Zebradil/kasha/commit/559b9015aaca6f45706955382ce4078c794cc0c2))
+* **manifest:** log a skipped latest alias at debug level ([#223](https://github.com/Zebradil/kasha/issues/223)) ([94937bc](https://github.com/Zebradil/kasha/commit/94937bc59a0d6bc66b07acf773beb22a53e78ec9))
+
 ## [0.24.4](https://github.com/Zebradil/kasha/compare/v0.24.3...v0.24.4) (2026-12-11)
 
 

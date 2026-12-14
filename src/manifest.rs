@@ -102,7 +102,10 @@ pub fn rank(time: SystemTime, gen_id: &str) -> (SystemTime, &str) {
 // published. Upgrade to a conditional PUT (If-Match) if that ever matters.
 pub fn publish_latest(remote: &dyn Remote, m: &Manifest, raw: &[u8]) -> Result<()> {
     let Some(key) = latest_key(&m.flake, &m.branch, &m.attr) else {
-        tracing::warn!(
+        // Debug, not warn: an `owner/repo` flake name never gets an alias,
+        // so a warning would repeat on every emit of such a flake while
+        // nothing is wrong with the emit itself.
+        tracing::debug!(
             flake = m.flake,
             attr = m.attr,
             branch = m.branch,

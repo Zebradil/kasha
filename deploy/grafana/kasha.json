@@ -830,7 +830,7 @@
         "spec": {
           "id": 6,
           "title": "To mirror up",
-          "description": "Local-origin generations not yet mirrored to the remote cache, worst box. Brief nonzero values follow a push; one that stays up means mirror-up is stuck (KashaMirrorUpStuck fires after 1h).",
+          "description": "Local-origin generations not yet mirrored to the remote cache, worst box: those left in the running pass's queue, or between passes those the last pass deferred. Brief nonzero values follow a push; one that stays up means mirror-up is slow or stuck (KashaMirrorUpStuck fires after 1h of deferred generations).",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -849,7 +849,7 @@
                         "name": "${datasource}"
                       },
                       "spec": {
-                        "expr": "max(kasha_pending_mirror_up{job=\"$job\", instance=~\"$instance\"})",
+                        "expr": "max({__name__=~\"kasha_pending_mirror_up|kasha_mirror_up_queued_generations\", job=\"$job\", instance=~\"$instance\"})",
                         "legendFormat": "",
                         "instant": true,
                         "range": false

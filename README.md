@@ -137,15 +137,17 @@ remote cache first and upstreams for the rest, and records misses as gaps (re-pr
 never a failing unit).
 
 Whoever writes a manifest to the remote cache (`kasha emit --to s3://…`, or the box's mirror-up) also copies it to
-`latest/<flake>/<branch>/<attr>.json` with `Cache-Control: no-store`, unless that alias already holds a newer
+`latest/<flake>/-/<branch>/<attr>.json` with `Cache-Control: no-store`, unless that alias already holds a newer
 generation. A consumer that can only GET, such as a host pulling its own system, reads the alias to find the newest
 generation of an attr. The box serves the same path, computed from the manifests it holds and sent with
-`Cache-Control: no-store` (misses too), so LAN readers need not reach the remote. Percent-encode each path segment as
-for any URL; the box decodes them:
+`Cache-Control: no-store` (misses too), so LAN readers need not reach the remote. The lone `-` segment ends the flake
+id, since flake and branch may both hold slashes; a flake segment made only of dashes is written with one dash more
+(`example.com/-/x` becomes `example.com/--/x`). Percent-encode the path as for any URL; the box decodes it as a bucket
+does, so the same URL works on both:
 
 ```sh
-curl -fsS https://box.lan/latest/znix/main/checks.x86_64-linux.host-build.json \
-  || curl -fsS https://cache.example/latest/znix/main/checks.x86_64-linux.host-build.json
+curl -fsS https://box.lan/latest/github.com/zebradil/znix/-/main/checks.x86_64-linux.host-build.json \
+  || curl -fsS https://cache.example/latest/github.com/zebradil/znix/-/main/checks.x86_64-linux.host-build.json
 ```
 
 The writer needs list permission on the bucket (`s3:ListBucket`, or `storage.objects.list` on GCS): without it a

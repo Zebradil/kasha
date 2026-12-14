@@ -26,7 +26,7 @@ the push and the manifest format in step.
 ```sh
 CACHE_S3_URL='s3://znix-cache?endpoint=…&region=auto' \
 CACHE_SIGNING_KEY_FILE=./secret-key \
-KASHA_FLAKE=znix KASHA_BIN="$(nix build --no-link --print-out-paths github:Zebradil/kasha#kasha-bin)/bin/kasha" \
+KASHA_FLAKE=github.com/zebradil/znix KASHA_BIN="$(nix build --no-link --print-out-paths github:Zebradil/kasha#kasha-bin)/bin/kasha" \
   nix run 'github:Zebradil/kasha#kasha-cache-push' -- checks.x86_64-linux.host
 ```
 
@@ -116,7 +116,6 @@ published build:
 ```yaml
 - uses: zebradil/kasha/.github/actions/emit-manifest@<ref>
   with:
-    flake: znix
     paths-file: paths.txt
     attr: checks.x86_64-linux.host
     s3-url: ${{ secrets.CACHE_S3_URL }}
@@ -127,10 +126,11 @@ published build:
 For a closure pushed to a box rather than to S3, pass the box URL as `s3-url` and its write token as `kasha-token`
 instead of the AWS credentials. The box mirrors the generation up to its remote cache.
 
+`flake` defaults to the calling repository as `<host>/<owner>/<repo>`, lowercased (`github.com/zebradil/znix`).
 `branch` defaults to `pr` on pull request events and to `GITHUB_REF_NAME` otherwise, and `gen` to
 `<branch>-<7-char sha>-<attr>`, both sanitized to `A-Za-z0-9_.-`. All pull requests share the `pr` branch because
 retention keeps a group's newest generation until the group goes stale: one group per pull request would pin a closure
-per pull request for weeks after it closed. The action outputs the `gen`, `branch` and `manifest-key` it used.
+per pull request for weeks after it closed. The action outputs the `flake`, `gen`, `branch` and `manifest-key` it used.
 
 ## Option C: kasha emit
 
@@ -138,7 +138,7 @@ per pull request for weeks after it closed. The action outputs the `gen`, `branc
 
 ```sh
 nix-store --query --requisites ./result \
-  | kasha emit --flake znix --gen "main-$(date -u +%Y%m%d%H%M%S)-host" \
+  | kasha emit --flake github.com/zebradil/znix --gen "main-$(date -u +%Y%m%d%H%M%S)-host" \
       --branch main --attr host \
       --to 's3://znix-cache?endpoint=example.r2.cloudflarestorage.com&region=auto'
 ```

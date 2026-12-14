@@ -509,7 +509,7 @@ impl Store {
     }
 
     /// The newest stored manifest of a (flake, branch, attr) group: the box's
-    /// answer to `latest/<flake>/<branch>/<attr>.json`. Computed per request
+    /// answer to `latest/<flake>/-/<branch>/<attr>.json`. Computed per request
     /// from manifest headers, so the box keeps no alias that could go stale.
     pub fn latest_manifest(
         &self,

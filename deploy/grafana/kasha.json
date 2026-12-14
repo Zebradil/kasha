@@ -830,7 +830,7 @@
         "spec": {
           "id": 6,
           "title": "To mirror up",
-          "description": "Local-origin generations not yet mirrored to the remote cache, worst box: those left in the running pass's queue, or between passes those the last pass deferred. Brief nonzero values follow a push; one that stays up means mirror-up is slow or stuck (KashaMirrorUpStuck fires after 1h of deferred generations).",
+          "description": "Local-origin generations not yet mirrored to the remote cache, worst box: the larger of the running pass's queue (0 between passes) and the generations the last completed pass deferred, which a pass retrying them keeps counting until it ends. Brief nonzero values follow a push; one that stays up means mirror-up is slow or stuck. KashaMirrorUpStuck fires after 1h of deferred generations with no path uploaded in the last 30 minutes.",
           "links": [],
           "data": {
             "kind": "QueryGroup",

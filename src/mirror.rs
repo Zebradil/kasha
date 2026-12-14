@@ -329,19 +329,22 @@ impl Mirror<'_> {
             "local push incomplete ({} paths missing)",
             gaps.len()
         );
-        // Most of a closure is already up: one HEAD at a time, a generation
-        // took minutes of round trips with the network idle.
+        // Most of a closure is usually already up, so the round trips of the
+        // HEADs, not the uploads, set the pace: run them in parallel. Unique
+        // hashes, since a path a manifest repeats would otherwise be seen
+        // missing twice and uploaded twice.
+        let mut hashes: Vec<&str> = m.closure.iter().map(|p| store_hash_of(p)).collect();
+        hashes.sort_unstable();
+        hashes.dedup();
         let (remote, present) = (self.remote, &self.counters.mirror_up_present);
-        let missing = fan_out(&m.closure, 5000, "checking closure on the remote", |path| {
-            let hash = store_hash_of(path);
+        let missing = fan_out(&hashes, 5000, "checking closure on the remote", |hash| {
             if remote.exists(&format!("{hash}.narinfo"))? {
                 present.fetch_add(1, Ordering::Relaxed);
                 return Ok(None);
             }
-            Ok(Some(hash.to_string()))
+            Ok(Some(*hash))
         })?;
-        for hash in missing.iter().flatten() {
-            let hash = hash.as_str();
+        for &hash in missing.iter().flatten() {
             let key = format!("{hash}.narinfo");
             // The remote cache gets zstd, or every box that mirrors the path
             // down re-encodes it again. A path it cannot re-encode goes up
@@ -999,9 +1002,11 @@ References: \n"
         let m = mirror(&store, &remote, &keys);
 
         // A partial build first, then the full one under the same gen id.
-        push(&[&a]);
+        // The repeated path goes up once.
+        push(&[&a, &a]);
         assert_eq!(m.up().unwrap(), 0);
         assert!(store.is_mirrored("znix", "local-3-x"));
+        assert_eq!(m.counters.mirror_up_uploaded.load(Ordering::Relaxed), 1);
         let full = push(&[&a, &b]);
         assert!(!store.is_mirrored("znix", "local-3-x"));
 

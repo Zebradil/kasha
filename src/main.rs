@@ -391,6 +391,11 @@ fn main() -> Result<()> {
 
             if let Some(max_bytes) = unlisted_max_bytes {
                 tracing::info!(max_bytes, "unlisted paths capped");
+            } else if pull_through && s3.is_none() {
+                // ADR-0013: with no manifests the sweep removes no unlisted path.
+                tracing::warn!(
+                    "KASHA_UNLISTED_MAX_BYTES unset: without manifests, pulled-through paths are never removed"
+                );
             }
             if reencode {
                 tracing::info!("re-encoding stored NARs as zstd");

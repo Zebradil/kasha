@@ -190,7 +190,8 @@ fn nar_of(store: &Store, hash: &str) -> Option<String> {
 /// narinfo may not have asked for the NAR yet.
 const RECENT: Duration = Duration::from_secs(600);
 
-/// How often `maintain` runs an eviction pass, whatever was stored since.
+/// How often `maintain` runs an eviction pass while bytes arrive or the
+/// last pass left work undone (`pass_due`).
 const PASS_EVERY: Duration = Duration::from_secs(300);
 
 /// How often `serve`'s maintenance thread wakes.

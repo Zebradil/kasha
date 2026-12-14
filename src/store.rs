@@ -77,11 +77,18 @@ fn safe_component(s: &str) -> Result<&str> {
 }
 
 /// A flake name as one path component. Names may have `/` segments, such as
-/// `owner/repo`, each a safe component. `%` is stored as `%25` and `/` as
-/// `%2F`, so `flake_name` reverses it for every name.
+/// `owner/repo`. `%` is stored as `%25` and `/` as `%2F`, so `flake_name`
+/// reverses it for every name. Only the first segment starts the directory
+/// name, where a leading dot marks a temp file, so a later one may have it
+/// (`github.com/community/.github`); none may be `.` or `..`, which URL and
+/// object-key normalization fold away.
 fn flake_component(flake: &str) -> Result<String> {
-    for segment in flake.split('/') {
-        safe_component(segment)?;
+    let mut segments = flake.split('/');
+    safe_component(segments.next().unwrap_or_default())?;
+    for segment in segments {
+        if matches!(segment, "" | "." | "..") {
+            bail!("unsafe flake name segment: {segment:?} in {flake:?}");
+        }
     }
     Ok(flake.replace('%', "%25").replace('/', "%2F"))
 }
@@ -1251,10 +1258,14 @@ References: jspv3c5l2zx4kiwzhq0zgxcwp34cqifz-libiconv-115.100.1\n";
             "acme%2Ftools",
             "a/b%25c/d",
             "100%",
+            "github.com/community/.github",
         ] {
             let c = flake_component(name).unwrap();
             assert!(!c.contains('/'), "{c}");
             assert_eq!(flake_name(&c), name);
+        }
+        for name in [".hidden/x", "a/./b", "a/../b", "a//b", "a/", ".."] {
+            assert!(flake_component(name).is_err(), "{name}");
         }
         // Directories older kasha versions made for names without `%`.
         assert_eq!(flake_name("znix"), "znix");

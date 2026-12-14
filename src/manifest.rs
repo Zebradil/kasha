@@ -152,7 +152,11 @@ pub fn publish_latest(remote: &dyn Remote, m: &Manifest, raw: &[u8]) -> Result<(
         .get(&key)
         .with_context(|| format!("reading {key} (a 403 here usually means no list permission)"))?
         .and_then(|b| Manifest::parse(&b).ok());
+    // A key the old `latest/<flake>/<branch>/<attr>.json` form wrote can
+    // name another group in this one, so only the same group's generation
+    // counts as newer.
     if let Some(cur) = current
+        && (&cur.flake, &cur.branch, &cur.attr) == (&m.flake, &m.branch, &m.attr)
         && rank(cur.time()?, &cur.gen_id) > rank(m.time()?, &m.gen_id)
     {
         return Ok(());
@@ -272,6 +276,13 @@ mod tests {
 
         // A garbled alias is replaced, not trusted.
         remote.insert(key, b"{}");
+        publish_latest(&remote, &m_old, &old).unwrap();
+        assert_eq!(remote.get(key).unwrap().unwrap(), old);
+
+        // So is a newer one of another group, as an old-form key can hold.
+        let mut other = m_new.clone();
+        other.flake = "znix/x".into();
+        remote.insert(key, &serde_json::to_vec(&other).unwrap());
         publish_latest(&remote, &m_old, &old).unwrap();
         assert_eq!(remote.get(key).unwrap().unwrap(), old);
 

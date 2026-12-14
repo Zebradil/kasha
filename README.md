@@ -127,8 +127,8 @@ closure (one store path per line on stdin):
 
 ```sh
 nix-store --query --requisites ./result \
-  | kasha emit --flake znix --gen "main-$(date -u +%Y%m%d%H%M%S)-host" \
-      --branch main --attr host \
+  | kasha emit --flake github.com/zebradil/znix --gen "main-$(date -u +%Y%m%d%H%M%S)-host" \
+      --branch main --attr checks.x86_64-linux.host-build \
       --to 's3://znix-cache?endpoint=example.r2.cloudflarestorage.com&region=auto'
 ```
 
@@ -154,8 +154,8 @@ The writer needs list permission on the bucket (`s3:ListBucket`, or `storage.obj
 missing alias reads as 403 rather than 404 and the publish fails. On GCS, replacing an existing alias also needs
 `storage.objects.delete` (an overwrite is a delete there): with only create, the first alias publishes and every later
 one fails. Concurrent writers can leave an older generation in the alias until a newer one is published. A group gets
-no alias when its flake or attr contains `/`, or when any segment of flake, branch or attr is empty, `.` or `..`:
-URL and object-key normalization would fold such a key into another group's.
+no alias when its attr contains `/`, or when any segment of flake, branch or attr is empty, `.` or `..`: URL and
+object-key normalization would fold such a key into another group's.
 
 `packages.kasha-cache-push` wraps that whole sequence — resolve a flake attr's build closure, `nix store sign` it,
 `nix copy` it to S3, then emit the manifest — so producers pin the push logic and the manifest format from the same

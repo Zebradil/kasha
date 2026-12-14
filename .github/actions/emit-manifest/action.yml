@@ -141,8 +141,8 @@ runs:
 
         flake="$FLAKE_IN"
         if [[ -z "$flake" ]]; then
-          flake="${GITHUB_SERVER_URL#*://}/${GITHUB_REPOSITORY}"
-          flake="${flake,,}"
+          # tr, not ${flake,,}: macOS ships Bash 3.2.
+          flake="$(printf '%s' "${GITHUB_SERVER_URL#*://}/${GITHUB_REPOSITORY}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
         fi
 
         branch="$BRANCH_IN"

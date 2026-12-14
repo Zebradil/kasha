@@ -533,7 +533,10 @@ fn respond_get(app: &App, req: Request, path: &str) {
         }
         _ => {}
     }
-    if let Some(rest) = path.strip_prefix("latest/") {
+    // Decoded whole before routing, as a bucket turns a URL into a key, so
+    // one URL names the same alias here and in the remote cache (ADR-0020).
+    let key = percent_decode(path);
+    if let Some(rest) = key.as_deref().and_then(|k| k.strip_prefix("latest/")) {
         // The answer changes with every generation, and a miss may not last:
         // neither may be cached on the way to the reader.
         let no_store = Header::from_bytes("Cache-Control", "no-store").unwrap();
@@ -1171,12 +1174,10 @@ fn object_path(store: &Store, path: &str) -> Option<std::path::PathBuf> {
     None
 }
 
-/// The newest stored manifest for `latest/<rest>`, `rest` as it came off the
-/// wire. Decoded whole before it is split, as a bucket turns a URL into a
-/// key, so one URL names the same group here and in the remote cache.
+/// The newest stored manifest for the alias key `latest/<rest>`, already
+/// percent-decoded.
 fn latest_file(store: &Store, rest: &str) -> Result<Option<std::fs::File>> {
-    let group = percent_decode(rest).and_then(|key| crate::manifest::latest_group(&key));
-    let Some((flake, branch, attr)) = group else {
+    let Some((flake, branch, attr)) = crate::manifest::latest_group(rest) else {
         return Ok(None);
     };
     store.latest_manifest(&flake, &branch, &attr)
@@ -1405,7 +1406,8 @@ References: \n";
                 .unwrap();
         }
         let gen_of = |p: &str| {
-            latest_file(&store, p.strip_prefix("latest/").unwrap())
+            let key = percent_decode(p)?;
+            latest_file(&store, key.strip_prefix("latest/").unwrap())
                 .unwrap()
                 .map(|mut f| {
                     let mut raw = Vec::new();
@@ -1784,9 +1786,12 @@ References: \n";
         };
         let raw = serde_json::to_vec(&m).unwrap();
         app.store.put_manifest(&m, &raw).unwrap();
+        // An encoded first slash names the same key, as in a bucket.
+        let encoded = format!("{base}/latest%2Fznix/-/main/host%20debug.json");
         for hit in [
             agent.get(&url).call().unwrap(),
             agent.head(&url).call().unwrap(),
+            agent.get(&encoded).call().unwrap(),
         ] {
             assert_eq!(
                 (hit.status().as_u16(), cache(&hit).as_deref()),

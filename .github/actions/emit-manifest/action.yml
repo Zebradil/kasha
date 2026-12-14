@@ -28,8 +28,10 @@ inputs:
   flake:
     description: >
       kasha flake id the manifest is filed under (roots/<flake>/<gen>.json). Identifies the
-      producer flake to readers of the cache, not this action's own flake.
-    required: true
+      producer flake to readers of the cache, not this action's own flake. Defaults to
+      `<host>/<owner>/<repo>` of the calling repository, lowercased, such as
+      `github.com/zebradil/znix`.
+    required: false
   paths-file:
     description: >
       Path to a file of newline-separated Nix store paths — the closure that was already pushed
@@ -101,6 +103,9 @@ inputs:
     default: kasha-ci-1:KNW/sz+Zz800U/IFZ38vH5rvlHtM3Fb0Q/wmDJquG+U=
 
 outputs:
+  flake:
+    description: The flake id actually used (the input, or the resolved default).
+    value: ${{ steps.provenance.outputs.flake }}
   gen:
     description: The generation id actually used (the input, or the resolved default).
     value: ${{ steps.provenance.outputs.gen }}
@@ -124,7 +129,7 @@ runs:
         BRANCH_IN: ${{ inputs.branch }}
         GEN_IN: ${{ inputs.gen }}
         TIMESTAMP_IN: ${{ inputs.timestamp }}
-        FLAKE: ${{ inputs.flake }}
+        FLAKE_IN: ${{ inputs.flake }}
         ATTR: ${{ inputs.attr }}
       run: |
         set -euo pipefail
@@ -133,6 +138,12 @@ runs:
         # `sanitize`): strip anything that would break a `roots/<flake>/<gen>.json`
         # object key or kasha's retention-tier branch matching.
         sanitize() { printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '-'; }
+
+        flake="$FLAKE_IN"
+        if [[ -z "$flake" ]]; then
+          flake="${GITHUB_SERVER_URL#*://}/${GITHUB_REPOSITORY}"
+          flake="${flake,,}"
+        fi
 
         branch="$BRANCH_IN"
         if [[ -z "$branch" ]]; then
@@ -157,7 +168,8 @@ runs:
         {
           echo "branch=$branch"
           echo "gen=$gen"
-          echo "manifest-key=roots/${FLAKE}/${gen}.json"
+          echo "flake=$flake"
+          echo "manifest-key=roots/${flake}/${gen}.json"
           echo "timestamp=$timestamp"
         } >> "$GITHUB_OUTPUT"
 
@@ -200,7 +212,7 @@ runs:
       shell: bash
       env:
         KASHA_BIN: ${{ steps.kasha.outputs.bin }}
-        FLAKE: ${{ inputs.flake }}
+        FLAKE: ${{ steps.provenance.outputs.flake }}
         GEN: ${{ steps.provenance.outputs.gen }}
         BRANCH: ${{ steps.provenance.outputs.branch }}
         TIMESTAMP: ${{ steps.provenance.outputs.timestamp }}

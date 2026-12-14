@@ -797,7 +797,7 @@ References: \n"
             remote.keys(),
             vec![
                 format!("{ha}.narinfo"),
-                "latest/znix/feature/x.json".to_string(),
+                "latest/znix/-/feature/x.json".to_string(),
                 format!("nar/{ha}.nar.xz"),
                 "roots/znix/local-1-x.json".to_string(),
             ]
@@ -1012,7 +1012,7 @@ References: \n"
             full
         );
         assert_eq!(
-            remote.get("latest/znix/feature/x.json").unwrap().unwrap(),
+            remote.get("latest/znix/-/feature/x.json").unwrap().unwrap(),
             full
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -1074,12 +1074,12 @@ References: \n"
 
         assert_eq!(m.up().unwrap(), 0);
         assert!(store.is_mirrored("znix", "local-1-x"));
-        assert!(!fake.exists("latest/znix/main/x.json").unwrap());
+        assert!(!fake.exists("latest/znix/-/main/x.json").unwrap());
 
         remote.fail.store(false, Ordering::Relaxed);
         assert_eq!(m.up().unwrap(), 0);
         assert_eq!(
-            fake.get("latest/znix/main/x.json").unwrap().unwrap(),
+            fake.get("latest/znix/-/main/x.json").unwrap().unwrap(),
             mbytes
         );
         assert!(m.alias_pending.borrow().is_empty());
@@ -1116,7 +1116,7 @@ References: \n"
         fake.insert("roots/znix/local-1-x.json", &newer);
         remote.fail.store(false, Ordering::Relaxed);
         assert_eq!(m.up().unwrap(), 0);
-        assert!(!fake.exists("latest/znix/main/x.json").unwrap());
+        assert!(!fake.exists("latest/znix/-/main/x.json").unwrap());
         assert!(m.alias_pending.borrow().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }

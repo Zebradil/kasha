@@ -1171,26 +1171,14 @@ fn object_path(store: &Store, path: &str) -> Option<std::path::PathBuf> {
     None
 }
 
-/// The newest stored manifest for `latest/<rest>`, `rest` being
-/// `<flake>/<branch>/<attr>.json` as it came off the wire. Split first, then
-/// decode each segment, so an encoded slash stays inside its segment; groups
-/// a writer would give no alias (`alias_group_ok`) have none here either.
+/// The newest stored manifest for `latest/<rest>`, `rest` as it came off the
+/// wire. Decoded whole before it is split, as a bucket turns a URL into a
+/// key, so one URL names the same group here and in the remote cache.
 fn latest_file(store: &Store, rest: &str) -> Result<Option<std::fs::File>> {
-    let segments: Option<Vec<String>> = rest.split('/').map(percent_decode).collect();
-    let Some(mut segments) = segments.filter(|s| s.len() >= 3) else {
+    let group = percent_decode(rest).and_then(|key| crate::manifest::latest_group(&key));
+    let Some((flake, branch, attr)) = group else {
         return Ok(None);
     };
-    let Some(attr) = segments
-        .pop()
-        .and_then(|a| a.strip_suffix(".json").map(str::to_string))
-    else {
-        return Ok(None);
-    };
-    let flake = segments.remove(0);
-    let branch = segments.join("/");
-    if !crate::manifest::alias_group_ok(&flake, &branch, &attr) {
-        return Ok(None);
-    }
     store.latest_manifest(&flake, &branch, &attr)
 }
 
@@ -1393,10 +1381,15 @@ References: \n";
             ("g2", "feat/x", "2026-08-21T10:00:00Z"),
             ("g3", "main", "2026-08-22T10:00:00Z"),
             ("g4", "main", "2026-08-23T10:00:00Z"),
+            ("g5", "main", "2026-08-24T10:00:00Z"),
         ] {
             let m = crate::manifest::Manifest {
                 version: 3,
-                flake: "znix".into(),
+                flake: if gen_id == "g5" {
+                    "github.com/zebradil/znix".into()
+                } else {
+                    "znix".into()
+                },
                 gen_id: gen_id.into(),
                 branch: branch.into(),
                 attr: if gen_id == "g4" {
@@ -1421,26 +1414,32 @@ References: \n";
                 })
         };
         assert_eq!(
-            gen_of("latest/znix/feat/x/checks.x86_64-linux.a.json").as_deref(),
+            gen_of("latest/znix/-/feat/x/checks.x86_64-linux.a.json").as_deref(),
             Some("g2")
         );
         assert_eq!(
-            gen_of("latest/znix/feat%2Fx/checks.x86_64-linux.a.json").as_deref(),
+            gen_of("latest/znix/-/feat%2Fx/checks.x86_64-linux.a.json").as_deref(),
             Some("g2")
         );
         assert_eq!(
-            gen_of("latest/znix/main/checks.x86_64-linux.a.json").as_deref(),
+            gen_of("latest/znix/-/main/checks.x86_64-linux.a.json").as_deref(),
             Some("g3")
         );
         assert_eq!(
-            gen_of("latest/znix/main/host%20debug.json").as_deref(),
+            gen_of("latest/znix/-/main/host%20debug.json").as_deref(),
             Some("g4")
         );
-        assert_eq!(gen_of("latest/znix/main/other.json"), None);
-        assert_eq!(gen_of("latest/znix/x/../main/host%20debug.json"), None);
-        assert_eq!(gen_of("latest/znix/main/a%2Fb.json"), None);
-        assert_eq!(gen_of("latest/znix/main/bad%zz.json"), None);
+        assert_eq!(gen_of("latest/znix/-/main/other.json"), None);
+        assert_eq!(gen_of("latest/znix/-/x/../main/host%20debug.json"), None);
+        assert_eq!(gen_of("latest/znix/-/main/a%2Fb.json"), None);
+        assert_eq!(gen_of("latest/znix/-/main/bad%zz.json"), None);
         assert_eq!(gen_of("latest/znix.json"), None);
+        for url in [
+            "latest/github.com/zebradil/znix/-/main/checks.x86_64-linux.a.json",
+            "latest/github.com%2Fzebradil/znix/-/main/checks.x86_64-linux.a.json",
+        ] {
+            assert_eq!(gen_of(url).as_deref(), Some("g5"), "{url}");
+        }
         assert_eq!(percent_decode("a%20b%2f"), Some("a b/".into()));
         assert_eq!(percent_decode("%+1"), None);
         let _ = std::fs::remove_dir_all(dir);
@@ -1761,7 +1760,7 @@ References: \n";
             .http_status_as_error(false)
             .build()
             .into();
-        let url = format!("{base}/latest/znix/main/host%20debug.json");
+        let url = format!("{base}/latest/znix/-/main/host%20debug.json");
         let cache = |r: &ureq::http::Response<ureq::Body>| {
             r.headers()
                 .get("cache-control")

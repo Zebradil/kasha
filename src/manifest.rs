@@ -66,21 +66,57 @@ impl Manifest {
 /// cache cannot be listed. It lives outside `roots/` so retention and the
 /// remote sweep never read it as a generation.
 ///
+/// The key is `latest/<flake>/-/<branch>/<attr>.json`. Flake and branch may
+/// both hold slashes, so the first segment that is a lone `-` ends the flake;
+/// a flake segment of dashes only is written with one dash more, so none
+/// reads as that end. `latest_group` reverses it.
+///
 /// `None` for a group that gets no alias: see `alias_group_ok`.
 pub fn latest_key(flake: &str, branch: &str, attr: &str) -> Option<String> {
-    alias_group_ok(flake, branch, attr).then(|| format!("latest/{flake}/{branch}/{attr}.json"))
+    if !alias_group_ok(flake, branch, attr) {
+        return None;
+    }
+    let flake: Vec<String> = flake
+        .split('/')
+        .map(|s| {
+            if all_dashes(s) {
+                format!("{s}-")
+            } else {
+                s.into()
+            }
+        })
+        .collect();
+    Some(format!("latest/{}/-/{branch}/{attr}.json", flake.join("/")))
 }
 
-/// Whether a group's alias key names that group alone. Only the branch may
-/// hold slashes, so a key splits back one way: flake up to the first slash,
-/// attr after the last. No segment may be empty, `.` or `..`, which URL and
-/// object-key normalization (rusty-s3 included) would fold into another key.
+/// The (flake, branch, attr) group of a `latest_key`, given without its
+/// `latest/` prefix; `None` for a key `latest_key` gives no group.
+pub fn latest_group(rest: &str) -> Option<(String, String, String)> {
+    let segments: Vec<&str> = rest.split('/').collect();
+    let end = segments.iter().position(|s| *s == "-")?;
+    let (attr, branch) = segments[end + 1..].split_last()?;
+    let flake: Vec<&str> = segments[..end]
+        .iter()
+        .map(|s| if all_dashes(s) { &s[1..] } else { s })
+        .collect();
+    let (flake, branch) = (flake.join("/"), branch.join("/"));
+    let attr = attr.strip_suffix(".json")?.to_string();
+    alias_group_ok(&flake, &branch, &attr).then_some((flake, branch, attr))
+}
+
+fn all_dashes(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b == b'-')
+}
+
+/// Whether a group's alias key names that group alone. The attr may hold no
+/// slash, so it is the key's last segment. No segment may be empty, `.` or
+/// `..`, which URL and object-key normalization (rusty-s3 included) would
+/// fold into another key.
 pub fn alias_group_ok(flake: &str, branch: &str, attr: &str) -> bool {
     let plain = |s: &str| !s.is_empty() && s != "." && s != "..";
-    plain(flake)
-        && plain(attr)
-        && !flake.contains('/')
+    plain(attr)
         && !attr.contains('/')
+        && flake.split('/').all(plain)
         && branch.split('/').all(plain)
 }
 
@@ -102,14 +138,13 @@ pub fn rank(time: SystemTime, gen_id: &str) -> (SystemTime, &str) {
 // published. Upgrade to a conditional PUT (If-Match) if that ever matters.
 pub fn publish_latest(remote: &dyn Remote, m: &Manifest, raw: &[u8]) -> Result<()> {
     let Some(key) = latest_key(&m.flake, &m.branch, &m.attr) else {
-        // Debug, not warn: an `owner/repo` flake name never gets an alias,
-        // so a warning would repeat on every emit of such a flake while
-        // nothing is wrong with the emit itself.
+        // Debug, not warn: such a group never gets an alias, so a warning
+        // would repeat on every emit while nothing is wrong with the emit.
         tracing::debug!(
             flake = m.flake,
             attr = m.attr,
             branch = m.branch,
-            "no latest alias: group has a slash in flake or attr, or an empty or dot segment"
+            "no latest alias: group has a slash in attr, or an empty or dot segment"
         );
         return Ok(());
     };
@@ -221,7 +256,7 @@ mod tests {
             m.timestamp = ts.into();
             (serde_json::to_vec(&m).unwrap(), m)
         };
-        let key = "latest/znix/main/checks.x86_64-linux.foo.json";
+        let key = "latest/znix/-/main/checks.x86_64-linux.foo.json";
         let (new, m_new) = at("2026-08-21T10:00:00Z", "main-2");
         publish_latest(&remote, &m_new, &new).unwrap();
         assert_eq!(remote.get(key).unwrap().unwrap(), new);
@@ -249,18 +284,55 @@ mod tests {
             !remote
                 .keys()
                 .iter()
-                .any(|k| k.starts_with("latest/znix/feature"))
-        );
-        assert_eq!(
-            latest_key("znix", "feature/foo", "host").as_deref(),
-            Some("latest/znix/feature/foo/host.json")
+                .any(|k| k.starts_with("latest/znix/-/feature"))
         );
         // Normalization would fold these into other groups' keys.
         for branch in ["a/./b", "a/../b", "a//b", "..", "a/"] {
             assert_eq!(latest_key("znix", branch, "host"), None, "{branch}");
         }
-        assert_eq!(latest_key("..", "main", "host"), None);
+        assert_eq!(latest_key("a/../b", "main", "host"), None);
         assert_eq!(latest_key("znix", "main", "."), None);
+    }
+
+    #[test]
+    fn latest_key_round_trips_slashes_and_dashes() {
+        for (flake, branch, attr, key) in [
+            (
+                "znix",
+                "feature/foo",
+                "host",
+                "latest/znix/-/feature/foo/host.json",
+            ),
+            (
+                "github.com/zebradil/znix",
+                "main",
+                "checks.x86_64-linux.lenovo-build",
+                "latest/github.com/zebradil/znix/-/main/checks.x86_64-linux.lenovo-build.json",
+            ),
+            (
+                "example.com/-/a",
+                "-/b",
+                "c",
+                "latest/example.com/--/a/-/-/b/c.json",
+            ),
+            ("--/a", "main", "c", "latest/---/a/-/main/c.json"),
+        ] {
+            assert_eq!(latest_key(flake, branch, attr).as_deref(), Some(key));
+            let rest = key.strip_prefix("latest/").unwrap();
+            assert_eq!(
+                latest_group(rest),
+                Some((flake.into(), branch.into(), attr.into())),
+                "{key}"
+            );
+        }
+        for rest in [
+            "znix/main/host.json",
+            "znix/-/host.json",
+            "-/main/host.json",
+            "znix/-/main/host",
+        ] {
+            assert_eq!(latest_group(rest), None, "{rest}");
+        }
     }
 
     #[test]

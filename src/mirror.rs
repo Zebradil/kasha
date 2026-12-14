@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::manifest::Manifest;
 use crate::narinfo::{NarInfo, PubKey, store_hash_of};
-use crate::remote::Remote;
+use crate::remote::{Remote, fan_out};
 use crate::server::Counters;
 use crate::store::Store;
 
@@ -329,15 +329,20 @@ impl Mirror<'_> {
             "local push incomplete ({} paths missing)",
             gaps.len()
         );
-        for path in &m.closure {
+        // Most of a closure is already up: one HEAD at a time, a generation
+        // took minutes of round trips with the network idle.
+        let (remote, present) = (self.remote, &self.counters.mirror_up_present);
+        let missing = fan_out(&m.closure, 5000, "checking closure on the remote", |path| {
             let hash = store_hash_of(path);
-            let key = format!("{hash}.narinfo");
-            if self.remote.exists(&key)? {
-                self.counters
-                    .mirror_up_present
-                    .fetch_add(1, Ordering::Relaxed);
-                continue;
+            if remote.exists(&format!("{hash}.narinfo"))? {
+                present.fetch_add(1, Ordering::Relaxed);
+                return Ok(None);
             }
+            Ok(Some(hash.to_string()))
+        })?;
+        for hash in missing.iter().flatten() {
+            let hash = hash.as_str();
+            let key = format!("{hash}.narinfo");
             // The remote cache gets zstd, or every box that mirrors the path
             // down re-encodes it again. A path it cannot re-encode goes up
             // as it is.

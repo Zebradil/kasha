@@ -69,8 +69,9 @@ _Avoid_: recompression, transcoding
 
 **Unlisted path**:
 A path on the box that no retained generation manifest lists: pulled through, pushed without a
-manifest, or dropped by generation retention. With a size cap set, the box keeps unlisted paths
-within it and evicts the least recently used first.
+manifest, or dropped by generation retention. In a cluster, also a listed path the box does not
+own. With a size cap set, the box keeps unlisted paths within it and evicts the least recently
+used first.
 _Avoid_: orphan (a NAR no narinfo names), cached path
 
 **Generation manifest (v3)**:

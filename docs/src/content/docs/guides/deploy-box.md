@@ -220,7 +220,6 @@ Before you enable it:
 - **Raise `KASHA_PULL_THROUGH_MAX_PENDING`** if single jobs need closures of more paths than the cap. The paths past it
   are not lost: Nix fetches them from its next substituter, and the next job asks the box again.
 
-
 ## 7. Run several boxes on one network as a cluster
 
 Skip this with one box per network. Several pull-through boxes on one network, such as one per build host, each
@@ -255,6 +254,7 @@ down, costs downloads, never a wrong answer: with every owner of a path down, th
 would. Run `kasha sweep` with the same three variables as `kasha serve`; without them it keeps every listed path. A
 path a box does not own counts against `KASHA_UNLISTED_MAX_BYTES`, so size the cap for the paths its consumers take
 from the owners.
+
 ## 8. Re-encode stored NARs as zstd
 
 A box stores pushed and mirrored-down NARs in the encoding they arrived in, often xz, Nix's default, which every

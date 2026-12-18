@@ -722,7 +722,12 @@ impl Pull {
                 nar_hash = info.nar_hash,
                 "cannot verify this NAR encoding or hash, skipping source"
             );
-            return Probe::Failed;
+            // A peer answered: it is up, so this decides nothing about it.
+            return if self.sources[i].peer {
+                Probe::Inconclusive
+            } else {
+                Probe::Failed
+            };
         };
         // Named and labelled zstd here, before the download: the answer below
         // already promises both to clients.
@@ -764,7 +769,9 @@ impl Pull {
                     "{hash}.narinfo?{}",
                     if head { "lookup=1&peer=1" } else { "peer=1" }
                 ),
-                self.cfg.lookup_timeout * (self.first_peer as u32 + 1),
+                self.cfg
+                    .lookup_timeout
+                    .saturating_mul(self.first_peer as u32 + 1),
             ),
         };
         let (url, auth) = (source.url)(&key)?;
@@ -777,9 +784,13 @@ impl Pull {
             Some(v) => req.header("authorization", v),
             None => req,
         };
+        // The global timeout bounds the answer; the agent's per-read stall
+        // timeout, which also covers waiting for the headers, would cut a
+        // peer's longer lookup short.
         let resp = req
             .config()
             .timeout_global(Some(timeout))
+            .timeout_per_read(None)
             .http_status_as_error(false)
             .build()
             .call()?;
@@ -2890,6 +2901,7 @@ CA: fixed:r:sha256:{nar_hash}\n",
             .call()
             .unwrap();
         assert_eq!(head.status().as_u16(), 503);
+        assert_eq!(head.headers().get(PEER_HEADER).unwrap(), INCONCLUSIVE);
         // A miss on every source is a plain `404`.
         let (_, base) = Upstream::start();
         let k = Kasha::pulling(&[&base], config());
@@ -2930,5 +2942,33 @@ CA: fixed:r:sha256:{nar_hash}\n",
         // That lookup left no answer: undecided, not a miss.
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 503);
         assert!(!up.log().contains(&format!("GET {}.narinfo", y.hash)));
+    }
+
+    #[test]
+    fn a_peer_may_answer_a_lookup_after_the_stall_timeout() {
+        let (fake, fake_base) = Upstream::start();
+        let (_, base) = Upstream::start();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let me = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let c = Cluster::new(&[me.clone(), fake_base], &me, 2).unwrap();
+        let cfg = Config {
+            stall_timeout: Duration::from_millis(300),
+            ..config()
+        };
+        let k = Kasha::on(server, Some(sources(None, &[base])), cfg, 10, Some(c));
+        let o = object_owned(&k, |owners| owners[0] == 1, 0);
+        fake.add(&o);
+        // The owner asks its own sources first; that takes longer than a
+        // NAR may stall, but within one lookup timeout per source.
+        fake.hold(&format!("{}.narinfo", o.hash));
+        let release = fake.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(900));
+            release.release();
+        });
+        assert_eq!(k.narinfo(&o).0, 200);
+        assert_eq!(k.stats().peer_found.load(Ordering::Relaxed), 1);
+        assert_eq!(k.app.pull.as_ref().unwrap().gauges().2, 0);
+        k.settle();
     }
 }

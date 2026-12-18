@@ -26,12 +26,20 @@ pub fn canonical(url: &str) -> Result<String> {
         "https" => ":443",
         _ => bail!("member URL {url} is not http or https"),
     };
+    // Peer URLs are `<member>/<key>`: a query or fragment would swallow the key.
+    ensure!(
+        !rest.contains(['?', '#']),
+        "member URL {url} has a query or fragment"
+    );
     let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    ensure!(!authority.is_empty(), "member URL {url} has no host");
     let mut host = authority.to_ascii_lowercase();
     if host.ends_with(default_port) {
         host.truncate(host.len() - default_port.len());
     }
+    ensure!(
+        !host.is_empty() && !host.starts_with(':'),
+        "member URL {url} has no host"
+    );
     Ok(format!("{scheme}://{host}{}", path.trim_end_matches('/')))
 }
 
@@ -80,7 +88,14 @@ impl Cluster {
             .members
             .iter()
             .enumerate()
-            .map(|(i, m)| (Sha256::digest(format!("{m}/{hash}")).into(), i))
+            .map(|(i, m)| {
+                let score = Sha256::new()
+                    .chain_update(m)
+                    .chain_update(b"/")
+                    .chain_update(hash)
+                    .finalize();
+                (score.into(), i)
+            })
             .collect();
         scored.sort_by(|a, b| b.cmp(a));
         scored.into_iter().map(|(_, i)| i).collect()
@@ -136,6 +151,11 @@ mod tests {
         assert!(canonical("box-1:5000").is_err());
         assert!(canonical("ftp://box-1").is_err());
         assert!(canonical("http:///x").is_err());
+        assert!(canonical("http://:80").is_err());
+        assert!(canonical("https://:443/").is_err());
+        assert!(canonical("http://:5000").is_err());
+        assert!(canonical("http://box-1?x=1").is_err());
+        assert!(canonical("http://box-1/kasha#top").is_err());
     }
 
     #[test]

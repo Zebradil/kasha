@@ -640,8 +640,9 @@ fn main() -> Result<()> {
             unlisted_max_bytes,
             cluster,
         } => {
+            let cluster = cluster.cluster()?;
             let mut store = store::Store::open(&data)?;
-            store.cluster = cluster.cluster()?;
+            store.cluster = cluster;
             let lru = unlisted_max_bytes.map(gc::Lru::new);
             let now = SystemTime::now();
             let report = gc::box_sweep(&store, now, gc::GRACE, lru.is_some());

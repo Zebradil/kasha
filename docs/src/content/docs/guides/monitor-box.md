@@ -21,7 +21,7 @@ curl -s http://box.lan:5000/status
 | `store_bytes` | bytes on disk under the store root |
 | `pending_mirror_up` | local-origin generations the last completed mirror-up pass deferred: a remote write failed or paths are missing on the box; a pass retrying them still counts them until it ends |
 | `flakes.<flake>.last_sync` | end of the last successful mirror-down cycle that covered this flake, RFC 3339 UTC |
-| `flakes.<flake>.gaps` | closure paths listed in this flake's box-retained manifests that no source could supply |
+| `flakes.<flake>.gaps` | closure paths listed in this flake's box-retained manifests that no source could supply; in a cluster, only paths the box owns or lists in a generation pushed to it and not yet mirrored up |
 
 `flakes` stays empty until the box has a remote cache and has finished a sync cycle with at least one manifest.
 `/status` needs no authentication.

@@ -239,7 +239,7 @@ enum Cmd {
 #[derive(clap::Args)]
 struct ClusterArgs {
     /// Cluster member URLs, the same list on every member, this box's own
-    /// included, comma separated (ADR-0021). Needs pull-through.
+    /// included, comma separated (ADR-0021); `serve` needs pull-through on.
     #[arg(long, env = "KASHA_CLUSTER_MEMBERS", requires = "cluster_self")]
     cluster_members: Option<String>,
     /// This box's own entry in the member list.

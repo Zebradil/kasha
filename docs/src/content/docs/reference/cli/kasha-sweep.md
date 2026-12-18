@@ -15,6 +15,12 @@ Options:
           Store root (flat binary-cache layout) [env: KASHA_DATA=] [default: /kasha]
       --unlisted-max-bytes <UNLISTED_MAX_BYTES>
           Keep unlisted paths, those no retained manifest lists, within this many bytes by evicting the least recently used (ADR-0013). Unset, the sweep alone decides for them, by age [env: KASHA_UNLISTED_MAX_BYTES=]
+      --cluster-members <CLUSTER_MEMBERS>
+          Cluster member URLs, the same list on every member, this box's own included, comma separated (ADR-0021); `serve` needs pull-through on [env: KASHA_CLUSTER_MEMBERS=]
+      --cluster-self <CLUSTER_SELF>
+          This box's own entry in the member list [env: KASHA_CLUSTER_SELF=]
+      --cluster-owners <CLUSTER_OWNERS>
+          Owners per path: members that fetch it from the remote or an upstream cache and keep it [env: KASHA_CLUSTER_OWNERS=] [default: 2]
   -h, --help
           Print help
 ```

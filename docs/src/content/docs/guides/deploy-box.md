@@ -220,7 +220,42 @@ Before you enable it:
 - **Raise `KASHA_PULL_THROUGH_MAX_PENDING`** if single jobs need closures of more paths than the cap. The paths past it
   are not lost: Nix fetches them from its next substituter, and the next job asks the box again.
 
-## 7. Re-encode stored NARs as zstd
+
+## 7. Run several boxes on one network as a cluster
+
+Skip this with one box per network. Several pull-through boxes on one network, such as one per build host, each
+download what any of them needs from the remote cache, and each mirror-down stores every generation. As a cluster,
+they share their stores instead: every path has owners among the members, by default two, and a box takes a path it
+lacks from its owners before the remote cache serves it again. Only the owners mirror a path down and keep it, so the
+remote cache serves each path twice rather than once per box. [ADR-0021](https://github.com/Zebradil/kasha/blob/main/docs/adr/0021-box-cluster-with-path-owners.md)
+records the design.
+
+Give every member the same list of member URLs, as the other members reach it, and its own entry in that list:
+
+```sh
+docker run -d -p 5000:5000 -v kasha-data:/kasha \
+  -e KASHA_TRUSTED_KEYS='cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=' \
+  -e KASHA_PULL_THROUGH=true \
+  -e KASHA_UNLISTED_MAX_BYTES=100000000000 \
+  -e KASHA_CLUSTER_MEMBERS=http://build-1.lan:5000,http://build-2.lan:5000,http://build-3.lan:5000 \
+  -e KASHA_CLUSTER_SELF=http://build-1.lan:5000 \
+  ghcr.io/zebradil/kasha-box:edge
+```
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `KASHA_CLUSTER_MEMBERS` | unset | member URLs, comma separated, the same on every member; needs `KASHA_PULL_THROUGH=true` |
+| `KASHA_CLUSTER_SELF` | unset | this box's own entry in `KASHA_CLUSTER_MEMBERS` |
+| `KASHA_CLUSTER_OWNERS` | `2` | owners per path, at most the number of members |
+
+The box refuses to start when its own entry is missing from the list or an entry repeats; URLs are compared with scheme
+and host lowercased and the default port and a trailing slash dropped. Consumers keep their own box as their
+substituter, and the members need no token for each other. A list that differs between members, or a member that is
+down, costs downloads, never a wrong answer: with every owner of a path down, the members fetch it as separate boxes
+would. Run `kasha sweep` with the same three variables as `kasha serve`; without them it keeps every listed path. A
+path a box does not own counts against `KASHA_UNLISTED_MAX_BYTES`, so size the cap for the paths its consumers take
+from the owners.
+## 8. Re-encode stored NARs as zstd
 
 A box stores pushed and mirrored-down NARs in the encoding they arrived in, often xz, Nix's default, which every
 consumer decodes several times more slowly than zstd. `KASHA_REENCODE=true` makes the box re-encode them as zstd after

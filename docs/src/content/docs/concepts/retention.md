@@ -73,8 +73,9 @@ Two more guards protect data only the box holds:
 ## Unlisted paths and the size cap
 
 An **unlisted** path is one no retained manifest lists: a path [pull-through](../eager-replica/#pull-through-on-a-miss)
-stored, a path pushed without a manifest, or a path whose generation retention dropped. Generation retention cannot
-decide for these. What happens to them depends on `KASHA_UNLISTED_MAX_BYTES`, on `kasha serve` and `kasha sweep`.
+stored, a path pushed without a manifest, or a path whose generation retention dropped. In a
+[cluster](../eager-replica/#several-boxes-as-a-cluster), a listed path the box does not own is unlisted too, unless an
+unmirrored generation pushed to this box lists it. Generation retention cannot decide for these. What happens to them depends on `KASHA_UNLISTED_MAX_BYTES`, on `kasha serve` and `kasha sweep`.
 
 **Unset** (the default), the box behaves as it always did:
 

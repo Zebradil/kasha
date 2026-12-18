@@ -82,6 +82,28 @@ narinfo that was asked for is downloaded and stored even if no client ever reque
 Set it up: [Deploy a box](../../guides/deploy-box/#6-serve-short-lived-consumers-with-pull-through). Rationale:
 [ADR-0011](https://github.com/Zebradil/kasha/blob/main/docs/adr/0011-optional-pull-through.md).
 
+### Several boxes as a cluster
+
+Pull-through boxes on one network can form a cluster: each gets the same list of members, and every member ranks the
+members for a path the same way, by a SHA-256 of member URL and store path hash. The first `KASHA_CLUSTER_OWNERS` of
+that ranking own the path. A box that lacks a path asks the owners ranked ahead of itself, one at a time, before the
+remote and upstream caches: owner 1 goes to the caches directly, owner 2 asks owner 1, and every other member asks
+owner 1, then owner 2. Requests for one path anywhere in the cluster thus meet at owner 1, which looks it up and
+downloads it once. The narinfo comes from the owner, and the NAR follows from it in the background.
+
+A box asks an owner with the request a client would send plus `peer=1` (`GET <hash>.narinfo?peer=1`, or `HEAD
+<hash>.narinfo?lookup=1&peer=1`). The owner answers from its store or its own sources and never asks another box. It
+answers `404` only when every source it asked missed; the asking box then answers `404` too, without asking further.
+When the owner could not decide, because a source failed or its lookup slots were full, it answers `503` with a
+`kasha-lookup: inconclusive` header, and the asking box goes on to the next owner and then to the caches. Any other
+failure marks the owner down for the cooldown, like any source.
+
+Mirror-down fetches only the listed paths the box owns, and the box keeps only those as listed paths; what it took
+from an owner is unlisted on it. A generation pushed to the box is the exception until mirror-up has put it in the
+remote cache: the box keeps all of its paths. Set it up: [Deploy a
+box](../../guides/deploy-box/#7-run-several-boxes-on-one-network-as-a-cluster). Rationale:
+[ADR-0021](https://github.com/Zebradil/kasha/blob/main/docs/adr/0021-box-cluster-with-path-owners.md).
+
 ## The store is the database
 
 On disk the box holds the same flat binary-cache layout as the remote bucket:

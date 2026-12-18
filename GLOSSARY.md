@@ -45,6 +45,22 @@ an upstream cache instead of as a miss, and the box keeps the verified path for 
 It works beside the eager bidirectional replica and never replaces it.
 _Avoid_: proxy, lazy mirror, on-demand mirroring
 
+**Cluster**:
+Boxes on one network that share their stores: a box takes a path it lacks from another box of
+the cluster before the remote cache serves it again (ADR-0021). Its members are a fixed list.
+_Avoid_: fleet, mesh, pool
+
+**Peer**:
+Another box of the same cluster, as seen by one box. A request from a peer is answered without
+asking further peers.
+_Avoid_: neighbour, node, upstream (an upstream cache is outside the cluster)
+
+**Owner**:
+A box of the cluster that a path belongs to, computed the same way by every member from the
+path and the member list. The owners are the boxes that fetch the path from the remote or an
+upstream cache and keep it; other members take it from them.
+_Avoid_: leader, primary, home box
+
 **Re-encoding**:
 The box storing again as zstd a NAR it holds in another encoding, and replacing the narinfo that names it, once that
 narinfo is verified (`KASHA_REENCODE`, ADR-0015). Pull-through stores zstd from the start; re-encoding covers pushed,

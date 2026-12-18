@@ -935,9 +935,7 @@ impl Pull {
         } else {
             req
         };
-        let resp = req
-            .call()
-            .with_context(|| format!("GET {}", p.info.url))?;
+        let resp = req.call().with_context(|| format!("GET {}", p.info.url))?;
         let (tmp, mut file) = self.store.nar_temp(&p.file)?;
         let tmp = TempFile(tmp);
         let (meta, received) = verify(
@@ -1404,6 +1402,45 @@ Deriver: {hash}-pkg-{c}.drv\n",
 
     impl Kasha {
         fn start(sources: Option<Vec<Source>>, cfg: Config, priority: u32) -> Self {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            Self::on(server, sources, cfg, priority, None)
+        }
+
+        /// Boxes of one cluster with `r` owners per path, box `i` in front of
+        /// `upstreams[i]`; `fake` names more members that are no box.
+        fn cluster(r: usize, upstreams: &[&str], fake: &[&str]) -> Vec<Self> {
+            let servers: Vec<_> = upstreams
+                .iter()
+                .map(|_| tiny_http::Server::http("127.0.0.1:0").unwrap())
+                .collect();
+            let bases: Vec<String> = servers
+                .iter()
+                .map(|s| format!("http://{}", s.server_addr().to_ip().unwrap()))
+                .collect();
+            let members: Vec<String> = bases
+                .iter()
+                .cloned()
+                .chain(fake.iter().map(|f| f.to_string()))
+                .collect();
+            servers
+                .into_iter()
+                .zip(&bases)
+                .zip(upstreams)
+                .map(|((server, me), up)| {
+                    let c = Cluster::new(&members, me, r).unwrap();
+                    let sources = sources(None, &[up.to_string()]);
+                    Self::on(server, Some(sources), config(), 10, Some(c))
+                })
+                .collect()
+        }
+
+        fn on(
+            server: tiny_http::Server,
+            sources: Option<Vec<Source>>,
+            cfg: Config,
+            priority: u32,
+            cluster: Option<Cluster>,
+        ) -> Self {
             static SEQ: AtomicU64 = AtomicU64::new(0);
             let dir = std::env::temp_dir().join(format!(
                 "kasha-pull-{}-{}",
@@ -1411,7 +1448,9 @@ Deriver: {hash}-pkg-{c}.drv\n",
                 SEQ.fetch_add(1, Ordering::Relaxed)
             ));
             let _ = std::fs::remove_dir_all(&dir);
-            let store = Arc::new(Store::open(&dir).unwrap());
+            let mut store = Store::open(&dir).unwrap();
+            store.cluster = cluster.map(Arc::new);
+            let store = Arc::new(store);
             let keys = trusted(&key());
             let pull = sources.map(|s| Pull::start(store.clone(), keys.clone(), s, cfg).unwrap());
             let app = Arc::new(App {
@@ -1426,7 +1465,6 @@ Deriver: {hash}-pkg-{c}.drv\n",
                 lru: None,
                 reencode: None,
             });
-            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
             let base = format!("http://{}", server.server_addr().to_ip().unwrap());
             let serving = app.clone();
             std::thread::spawn(move || {
@@ -1436,6 +1474,14 @@ Deriver: {hash}-pkg-{c}.drv\n",
                 }
             });
             Kasha { app, base }
+        }
+
+        fn owners(&self, o: &Obj) -> Vec<usize> {
+            self.app.store.cluster.as_ref().unwrap().owners(&o.hash)
+        }
+
+        fn stats(&self) -> &Stats {
+            &self.app.pull.as_ref().unwrap().stats
         }
 
         /// A pull-through box in front of `upstreams`, no remote cache.
@@ -2661,5 +2707,228 @@ CA: fixed:r:sha256:{nar_hash}\n",
         up.put(&o.key, &e.finish().unwrap());
         let k = Kasha::pulling(&[&base], config());
         assert_fetch_fails(&up, &k, &o);
+    }
+
+    /// The `n`th path, of the nix32 characters' paths, whose owners as `k`
+    /// ranks them pass `want`.
+    fn object_owned(k: &Kasha, want: impl Fn(&[usize]) -> bool, n: usize) -> Obj {
+        "0123456789abcdfghijklmnpqrsvwxyz"
+            .chars()
+            .map(|c| object(&key(), c, "xz"))
+            .filter(|o| want(&k.owners(o)))
+            .nth(n)
+            .expect("enough paths with those owners")
+    }
+
+    /// (owner 1, owner 2, the member that owns no rank) of `o`, of three.
+    fn roles(boxes: &[Kasha], o: &Obj) -> (usize, usize, usize) {
+        let owners = boxes[0].owners(o);
+        let other = (0..3).find(|i| !owners.contains(i)).unwrap();
+        (owners[0], owners[1], other)
+    }
+
+    #[test]
+    fn members_take_a_path_through_its_owners_and_the_upstream_serves_it_once() {
+        let (up, base) = Upstream::start();
+        let o = object(&key(), 'a', "xz");
+        up.add(&o);
+        let boxes = Kasha::cluster(2, &[&base, &base, &base], &[]);
+        let (o1, o2, other) = roles(&boxes, &o);
+        for b in &boxes {
+            assert_eq!(b.owners(&o), [o1, o2], "every member agrees");
+        }
+
+        // The member that owns no rank asks owner 1, which fetches.
+        assert_eq!(boxes[other].narinfo(&o).0, 200);
+        boxes[other].settle();
+        boxes[o1].settle();
+        // Owner 2 asks owner 1, which holds it now.
+        assert_eq!(boxes[o2].narinfo(&o).0, 200);
+        boxes[o2].settle();
+        // Owner 1 asks no peer.
+        assert_eq!(boxes[o1].narinfo(&o).0, 200);
+
+        assert_eq!(
+            up.log(),
+            [format!("GET {}.narinfo", o.hash), format!("GET {}", o.key)]
+        );
+        for (i, b) in boxes.iter().enumerate() {
+            assert!(b.app.store.has(&o.hash), "box {i}");
+            assert_eq!(zstd::decode_all(&b.stored_nar(&o)[..]).unwrap(), o.nar);
+            let peer_found = b.stats().peer_found.load(Ordering::Relaxed);
+            assert_eq!(peer_found, u64::from(i != o1), "box {i}");
+            let peer_bytes = b.stats().bytes_peer.load(Ordering::Relaxed);
+            assert_eq!(peer_bytes > 0, i != o1, "box {i}");
+        }
+        let (_, m) = boxes[other].get("metrics");
+        let m = String::from_utf8(m).unwrap();
+        assert!(m.contains("kasha_pull_through_peer_lookups_total{result=\"found\"} 1"));
+        assert!(m.contains("kasha_pull_through_lookup_duration_seconds_count{source=\"peer\"} 1"));
+        assert!(!m.contains("kasha_nar_bytes_total{direction=\"pull\",source=\"peer\"} 0"));
+    }
+
+    #[test]
+    fn a_peer_miss_is_final_and_remembered() {
+        let (up, base) = Upstream::start();
+        let o = object(&key(), 'a', "xz");
+        let boxes = Kasha::cluster(2, &[&base, &base, &base], &[]);
+        let (_, _, other) = roles(&boxes, &o);
+        assert_eq!(boxes[other].narinfo(&o).0, 404);
+        assert_eq!(boxes[other].narinfo(&o).0, 404);
+        // Owner 1 asked the upstream; nobody else asked anyone.
+        assert_eq!(up.log(), [format!("GET {}.narinfo", o.hash)]);
+        let s = boxes[other].stats();
+        assert_eq!(s.peer_miss.load(Ordering::Relaxed), 1);
+        assert_eq!(s.negative.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn an_inconclusive_owner_is_passed_over_and_not_marked_down() {
+        let ups: Vec<_> = (0..3).map(|_| Upstream::start()).collect();
+        let o = object(&key(), 'a', "xz");
+        for (up, _) in &ups {
+            up.add(&o);
+        }
+        let bases: Vec<&str> = ups.iter().map(|(_, b)| b.as_str()).collect();
+        let boxes = Kasha::cluster(2, &bases, &[]);
+        let (o1, o2, other) = roles(&boxes, &o);
+        let narinfo = format!("{}.narinfo", o.hash);
+        ups[o1]
+            .0
+            .broken
+            .lock()
+            .unwrap()
+            .insert(narinfo.clone(), 500);
+
+        assert_eq!(boxes[other].narinfo(&o).0, 200);
+        boxes[other].settle();
+        assert_eq!(ups[o1].0.log(), [format!("GET {narinfo}")]);
+        assert_eq!(ups[o2].0.log().len(), 2, "owner 2 fetched it");
+        assert!(ups[other].0.log().is_empty());
+        let s = boxes[other].stats();
+        assert_eq!(s.peer_inconclusive.load(Ordering::Relaxed), 1);
+        assert_eq!(s.peer_found.load(Ordering::Relaxed), 1);
+        assert_eq!(boxes[other].app.pull.as_ref().unwrap().gauges().2, 0);
+    }
+
+    #[test]
+    fn a_peer_answering_without_the_header_is_marked_down_and_a_peer_request_asks_no_peer() {
+        let (fake, fake_base) = Upstream::start();
+        let (up, base) = Upstream::start();
+        let boxes = Kasha::cluster(2, &[&base], &[&fake_base]);
+        let k = &boxes[0];
+        let fake_first = |owners: &[usize]| owners[0] == 1;
+        let (x, y, z) = (
+            object_owned(k, fake_first, 0),
+            object_owned(k, fake_first, 1),
+            object_owned(k, fake_first, 2),
+        );
+        for o in [&x, &y, &z] {
+            up.add(o);
+        }
+
+        // From a peer: straight to the upstream.
+        assert_eq!(k.get(&format!("{}.narinfo?peer=1", z.hash)).0, 200);
+        assert!(fake.log().is_empty());
+
+        // A `503` with no header is what a proxy says for a dead peer.
+        let narinfo = format!("{}.narinfo", x.hash);
+        fake.broken.lock().unwrap().insert(narinfo.clone(), 503);
+        assert_eq!(k.narinfo(&x).0, 200);
+        assert_eq!(k.narinfo(&y).0, 200);
+        assert_eq!(fake.log(), [format!("GET {narinfo}?peer=1")]);
+        let s = k.stats();
+        assert_eq!(s.peer_failed.load(Ordering::Relaxed), 1);
+        assert_eq!(s.peer_skipped.load(Ordering::Relaxed), 1);
+        assert_eq!(k.app.pull.as_ref().unwrap().gauges().2, 1);
+        k.settle();
+    }
+
+    #[test]
+    fn a_lookup_head_reaches_an_owner_as_a_lookup_head() {
+        let (fake, fake_base) = Upstream::start();
+        let (up, base) = Upstream::start();
+        let boxes = Kasha::cluster(2, &[&base], &[&fake_base]);
+        let k = &boxes[0];
+        let o = object_owned(k, |owners| owners[0] == 1, 0);
+        fake.add(&o);
+        assert_eq!(k.head(&format!("{}.narinfo?lookup=1", o.hash)), 200);
+        assert_eq!(
+            fake.log(),
+            [format!("HEAD {}.narinfo?lookup=1&peer=1", o.hash)]
+        );
+        assert!(up.log().is_empty());
+        assert_eq!(k.app.pull.as_ref().unwrap().gauges().0, 0);
+        assert!(!k.app.store.has(&o.hash));
+    }
+
+    #[test]
+    fn only_a_peer_learns_that_a_lookup_was_inconclusive() {
+        let (up, base) = Upstream::start();
+        let o = object(&key(), 'a', "xz");
+        up.add(&o);
+        up.broken
+            .lock()
+            .unwrap()
+            .insert(format!("{}.narinfo", o.hash), 500);
+        let k = Kasha::pulling(&[&base], config());
+        let peer_get = |k: &Kasha, o: &Obj| {
+            let url = format!("{}/{}.narinfo?peer=1", k.base, o.hash);
+            let resp = client().get(url).call().unwrap();
+            let header = resp
+                .headers()
+                .get(PEER_HEADER)
+                .map(|v| v.to_str().unwrap().to_string());
+            (resp.status().as_u16(), header)
+        };
+        assert_eq!(peer_get(&k, &o), (503, Some(INCONCLUSIVE.to_string())));
+        // Skipped as down: inconclusive too, and a `404` for Nix.
+        assert_eq!(peer_get(&k, &o), (503, Some(INCONCLUSIVE.to_string())));
+        assert_eq!(k.narinfo(&o).0, 404);
+        let head = client()
+            .head(format!("{}/{}.narinfo?lookup=1&peer=1", k.base, o.hash))
+            .call()
+            .unwrap();
+        assert_eq!(head.status().as_u16(), 503);
+        // A miss on every source is a plain `404`.
+        let (_, base) = Upstream::start();
+        let k = Kasha::pulling(&[&base], config());
+        assert_eq!(peer_get(&k, &o), (404, None));
+    }
+
+    #[test]
+    fn a_peer_request_waits_only_on_a_lookup_that_asks_no_peer() {
+        let (up, base) = Upstream::start();
+        let (x, y) = (object(&key(), 'a', "xz"), object(&key(), 'b', "xz"));
+        up.add(&x);
+        up.add(&y);
+        let k = Kasha::pulling(&[&base], config());
+        let pull = k.app.pull.as_ref().unwrap();
+        let in_flight = |o: &Obj, asks_peer: bool| {
+            let mut st = pull.state.lock().unwrap();
+            st.lookups.insert(o.hash.clone(), asks_peer);
+        };
+
+        let (tx, rx) = mpsc::channel();
+        let peer_get = |o: &Obj| {
+            let (tx, url) = (tx.clone(), format!("{}/{}.narinfo?peer=1", k.base, o.hash));
+            std::thread::spawn(move || tx.send(client().get(url).call().unwrap().status()));
+        };
+
+        // Beside a lookup that asks a peer, which may be the one asking.
+        in_flight(&x, true);
+        peer_get(&x);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 200);
+        k.settle();
+
+        // A lookup of the caches only is shared, as for any request.
+        in_flight(&y, false);
+        peer_get(&y);
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        pull.state.lock().unwrap().lookups.remove(&y.hash);
+        pull.done.notify_all();
+        // That lookup left no answer: undecided, not a miss.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 503);
+        assert!(!up.log().contains(&format!("GET {}.narinfo", y.hash)));
     }
 }

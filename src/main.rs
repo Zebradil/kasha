@@ -267,8 +267,8 @@ impl ClusterArgs {
             .filter(|m| !m.is_empty())
             .map(str::to_string)
             .collect();
-        let c = cluster::Cluster::new(&members, me, self.cluster_owners as usize)
-            .context("cluster")?;
+        let c =
+            cluster::Cluster::new(&members, me, self.cluster_owners as usize).context("cluster")?;
         Ok(Some(Arc::new(c)))
     }
 }

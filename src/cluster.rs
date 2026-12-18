@@ -38,9 +38,15 @@ pub fn canonical(url: &str) -> Result<String> {
 impl Cluster {
     /// `members` as configured on every member, `me` this box's own entry.
     pub fn new(members: &[String], me: &str, owners: usize) -> Result<Self> {
-        let members: Vec<String> = members.iter().map(|m| canonical(m)).collect::<Result<_>>()?;
+        let members: Vec<String> = members
+            .iter()
+            .map(|m| canonical(m))
+            .collect::<Result<_>>()?;
         for (i, m) in members.iter().enumerate() {
-            ensure!(!members[..i].contains(m), "cluster member {m} is listed twice");
+            ensure!(
+                !members[..i].contains(m),
+                "cluster member {m} is listed twice"
+            );
         }
         let me_canonical = canonical(me)?;
         let Some(me) = members.iter().position(|m| *m == me_canonical) else {
@@ -135,10 +141,16 @@ mod tests {
     #[test]
     fn the_list_is_checked() {
         let m = urls(3);
-        assert!(Cluster::new(&m, "http://box-3:5000", 2).is_err(), "self missing");
+        assert!(
+            Cluster::new(&m, "http://box-3:5000", 2).is_err(),
+            "self missing"
+        );
         let mut twice = m.clone();
         twice.push("HTTP://box-0:5000/".into());
-        assert!(Cluster::new(&twice, "http://box-1:5000", 2).is_err(), "repeat");
+        assert!(
+            Cluster::new(&twice, "http://box-1:5000", 2).is_err(),
+            "repeat"
+        );
         assert!(Cluster::new(&m, "http://box-1:5000", 4).is_err());
         assert!(Cluster::new(&m, "http://box-1:5000", 0).is_err());
         let c = Cluster::new(&m, "http://BOX-1:5000/", 3).unwrap();
@@ -160,7 +172,10 @@ mod tests {
     #[test]
     fn every_member_computes_the_same_owners_and_asks_a_chain() {
         let m = urls(5);
-        let boxes: Vec<Cluster> = m.iter().map(|me| Cluster::new(&m, me, 2).unwrap()).collect();
+        let boxes: Vec<Cluster> = m
+            .iter()
+            .map(|me| Cluster::new(&m, me, 2).unwrap())
+            .collect();
         for i in 0..200 {
             let h = hash(i);
             let owners = boxes[0].owners(&h);

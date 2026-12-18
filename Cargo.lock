@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "kasha"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "bzip2",

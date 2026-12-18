@@ -85,6 +85,14 @@ used evicted first; unset, a box without manifests never deletes them. See
 [Retention and GC](docs/src/content/docs/concepts/retention.md#unlisted-paths-and-the-size-cap). Design:
 [ADR-0011](docs/adr/0011-optional-pull-through.md), [ADR-0013](docs/adr/0013-unlisted-paths-lru-size-cap.md).
 
+### Cluster
+
+Pull-through boxes on one network can form a cluster (ADR-0021). Each path then has `KASHA_CLUSTER_OWNERS` owners
+among the members (2 by default), and a box asks a path's owners before the remote and upstream caches. Only the owners
+mirror the path down and keep it, so the remote cache serves each path to them rather than to every box. Every member
+gets the same `KASHA_CLUSTER_MEMBERS` (member URLs, comma separated) and its own entry as `KASHA_CLUSTER_SELF`; see
+[Deploy a box](docs/src/content/docs/guides/deploy-box.md#7-run-several-boxes-on-one-network-as-a-cluster).
+
 ### Re-encoding
 
 Pushed and mirrored-down NARs are stored in the encoding they arrived in. With `KASHA_REENCODE=true` the box re-encodes

@@ -1,3 +1,4 @@
+mod cluster;
 mod gc;
 mod gcp;
 mod manifest;
@@ -146,6 +147,8 @@ enum Cmd {
             value_parser = clap::builder::BoolishValueParser::new()
         )]
         reencode: bool,
+        #[command(flatten)]
+        cluster: ClusterArgs,
     },
     /// Emit a v3 generation manifest (closure store paths on stdin).
     Emit {
@@ -225,7 +228,49 @@ enum Cmd {
             value_parser = clap::value_parser!(u64).range(1..)
         )]
         unlisted_max_bytes: Option<u64>,
+        /// The `serve` box's cluster, so the sweep keeps what it keeps.
+        #[command(flatten)]
+        cluster: ClusterArgs,
     },
+}
+
+// Shared by `serve` and `sweep`: without the cluster a sweep keeps every
+// listed path, more than the box needs but never less (ADR-0021).
+#[derive(clap::Args)]
+struct ClusterArgs {
+    /// Cluster member URLs, the same list on every member, this box's own
+    /// included, comma separated (ADR-0021); `serve` needs pull-through on.
+    #[arg(long, env = "KASHA_CLUSTER_MEMBERS", requires = "cluster_self")]
+    cluster_members: Option<String>,
+    /// This box's own entry in the member list.
+    #[arg(long, env = "KASHA_CLUSTER_SELF", requires = "cluster_members")]
+    cluster_self: Option<String>,
+    /// Owners per path: members that fetch it from the remote or an upstream
+    /// cache and keep it.
+    #[arg(
+        long,
+        env = "KASHA_CLUSTER_OWNERS",
+        default_value = "2",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    cluster_owners: u64,
+}
+
+impl ClusterArgs {
+    fn cluster(&self) -> Result<Option<Arc<cluster::Cluster>>> {
+        let (Some(members), Some(me)) = (&self.cluster_members, &self.cluster_self) else {
+            return Ok(None);
+        };
+        let members: Vec<String> = members
+            .split(',')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+            .collect();
+        let c =
+            cluster::Cluster::new(&members, me, self.cluster_owners as usize).context("cluster")?;
+        Ok(Some(Arc::new(c)))
+    }
 }
 
 // Shared by `gc` and `ls`, so a listing predicts what a sweep with the same
@@ -323,13 +368,27 @@ fn main() -> Result<()> {
             pull_through_lookup_timeout_secs,
             pull_through_stall_timeout_secs,
             reencode,
+            cluster,
         } => {
             tracing::info!(version = env!("CARGO_PKG_VERSION"), data, "kasha starting");
+            let cluster = cluster.cluster()?;
+            if cluster.is_some() && !pull_through {
+                bail!("a cluster needs pull-through (KASHA_PULL_THROUGH)");
+            }
             let health = Arc::new(probe::Health::default());
             if let Some(probe_listen) = &probe_listen {
                 probe::spawn(probe_listen, health.clone())?;
             }
-            let store = Arc::new(store::Store::open_reporting(&data, &health.scan)?);
+            let mut store = store::Store::open_reporting(&data, &health.scan)?;
+            if let Some(c) = &cluster {
+                tracing::info!(
+                    members = c.members().len(),
+                    me = c.members()[c.me()],
+                    "cluster member"
+                );
+            }
+            store.cluster = cluster;
+            let store = Arc::new(store);
             let stale = store.clean_temps();
             if stale > 0 {
                 tracing::info!(stale, "removed temp files of an interrupted run");
@@ -579,8 +638,11 @@ fn main() -> Result<()> {
         Cmd::Sweep {
             data,
             unlisted_max_bytes,
+            cluster,
         } => {
-            let store = store::Store::open(&data)?;
+            let cluster = cluster.cluster()?;
+            let mut store = store::Store::open(&data)?;
+            store.cluster = cluster;
             let lru = unlisted_max_bytes.map(gc::Lru::new);
             let now = SystemTime::now();
             let report = gc::box_sweep(&store, now, gc::GRACE, lru.is_some());

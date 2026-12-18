@@ -21,7 +21,7 @@ curl -s http://box.lan:5000/status
 | `store_bytes` | bytes on disk under the store root |
 | `pending_mirror_up` | local-origin generations the last completed mirror-up pass deferred: a remote write failed or paths are missing on the box; a pass retrying them still counts them until it ends |
 | `flakes.<flake>.last_sync` | end of the last successful mirror-down cycle that covered this flake, RFC 3339 UTC |
-| `flakes.<flake>.gaps` | closure paths listed in this flake's box-retained manifests that no source could supply |
+| `flakes.<flake>.gaps` | closure paths listed in this flake's box-retained manifests that no source could supply; in a cluster, only paths the box owns or lists in a generation pushed to it and not yet mirrored up |
 
 `flakes` stays empty until the box has a remote cache and has finished a sync cycle with at least one manifest.
 `/status` needs no authentication.
@@ -60,7 +60,7 @@ needs no authentication.
 | `kasha_unlisted_evicted_bytes_total` | counter | bytes of the narinfos and NARs eviction removed |
 | `kasha_generation_published_timestamp_seconds{flake,branch}` | gauge | `timestamp` of the newest manifest on the box for the branch: when its producer last published |
 | `kasha_generation_arrived_timestamp_seconds{flake,branch}` | gauge | when the box last stored a new manifest for the branch (the manifest file's mtime, so it survives restarts) |
-| `kasha_nar_bytes_total{direction,source}` | counter | NAR bytes moved: `down` (mirror-down, `source` is `remote` or `upstream`), `up` (mirror-up), `served` (GETs by clients), `ingest` (pushes) or `pull` (pull-through, `source` as for `down`; bytes as the source sent them, before re-encoding) |
+| `kasha_nar_bytes_total{direction,source}` | counter | NAR bytes moved: `down` (mirror-down, `source` is `remote` or `upstream`), `up` (mirror-up), `served` (GETs by clients), `ingest` (pushes) or `pull` (pull-through, `source` as for `down` or `peer` for another box of the cluster; bytes as the source sent them, before re-encoding) |
 | `kasha_nar_age_objects{le}` | gauge | NARs on disk whose mtime is at most `le` seconds old, cumulative like a histogram. The mtime is when the box stored the NAR or last wrote a narinfo naming it; with `KASHA_UNLISTED_MAX_BYTES` set, also when a client last read it |
 | `kasha_nar_age_bytes{le}` | gauge | bytes of those NARs |
 | `kasha_nar_oldest_timestamp_seconds`, `kasha_nar_newest_timestamp_seconds` | gauge | mtime of the oldest and newest NAR on disk; absent on an empty store |
@@ -70,12 +70,13 @@ needs no authentication.
 | `kasha_reencode_paths_total{result}` | counter | paths the re-encoder took on: `reencoded` (stored as zstd, narinfo replaced), `failed` (the NAR failed its check or cannot be decoded; left as it is and not tried again until restart), `lost` (the narinfo changed meanwhile; tried again later) or `error` (a store error; tried again) |
 | `kasha_reencode_bytes_total{file}` | counter | bytes of re-encoded NAR files: `old` as stored before, `new` the zstd file that replaced it |
 | `kasha_pull_through_lookups_total{result}` | counter | narinfo misses handled by pull-through: `found` (a source had the path), `miss` (no source had it), `negative` (answered from a remembered miss), `failed` (a source could not answer), `capped` (over `KASHA_PULL_THROUGH_MAX_PENDING`) or `busy` (a quarter of `KASHA_MAX_INFLIGHT` narinfo requests already wait on a lookup) |
+| `kasha_pull_through_peer_lookups_total{result}` | counter | narinfo requests this box sent to the owners of a path in its cluster: `found`, `miss` (the owner had it from none of its sources; the box answers `404` without asking further), `inconclusive` (the owner could not decide, or sent a narinfo the box refuses; the box asks the next source), `failed` (no answer, or an error status without kasha's `kasha-lookup` header; the owner is marked down) or `skipped` (marked down, not asked) |
 | `kasha_pull_through_nar_waits_total{result}` | counter | NAR requests for a download in flight: `waited` (held until it ended) or `busy` (turned away with `404`: a quarter of `KASHA_MAX_INFLIGHT` requests already wait) |
 | `kasha_pull_through_fetches_total{result}` | counter | background fetches ended: `stored`, `failed` or `abandoned` (a push or mirror-down stored the path first) |
 | `kasha_pull_through_pending` | gauge | paths answered whose NAR is not stored yet |
-| `kasha_pull_through_sources_down` | gauge | sources whose last narinfo request failed; lookups skip them, trying one again every 30 s |
+| `kasha_pull_through_sources_down` | gauge | sources whose last narinfo request failed, peers of the cluster included; lookups skip them, trying one again every 30 s |
 | `kasha_pull_through_queued` | gauge | pending paths whose download has not started |
-| `kasha_pull_through_lookup_duration_seconds{source}` | histogram | time a source took to answer a narinfo lookup, whatever the answer; `source` is `remote` for the remote cache, else the upstream's host (no credentials) |
+| `kasha_pull_through_lookup_duration_seconds{source}` | histogram | time a source took to answer a narinfo lookup, whatever the answer; `source` is `remote` for the remote cache, `peer` for any box of the cluster, else the upstream's host (no credentials) |
 
 Counters start at zero when the box restarts. `store_bytes` has no metric: it walks the whole store, which is too
 costly to repeat on every scrape; read it from `/status`. The NAR age and compression metrics read only `nar/` and are

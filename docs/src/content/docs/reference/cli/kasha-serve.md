@@ -49,6 +49,12 @@ Options:
           Seconds a NAR download may receive nothing before it is dropped; under 3600, the age at which a temp file counts as abandoned [env: KASHA_PULL_THROUGH_STALL_TIMEOUT=] [default: 60]
       --reencode
           Re-encode stored xz, bzip2 and uncompressed NARs as zstd in the background, and before mirror-up uploads them (ADR-0015) [env: KASHA_REENCODE=]
+      --cluster-members <CLUSTER_MEMBERS>
+          Cluster member URLs, the same list on every member, this box's own included, comma separated (ADR-0021); `serve` needs pull-through on [env: KASHA_CLUSTER_MEMBERS=]
+      --cluster-self <CLUSTER_SELF>
+          This box's own entry in the member list [env: KASHA_CLUSTER_SELF=]
+      --cluster-owners <CLUSTER_OWNERS>
+          Owners per path: members that fetch it from the remote or an upstream cache and keep it [env: KASHA_CLUSTER_OWNERS=] [default: 2]
   -h, --help
           Print help
 ```

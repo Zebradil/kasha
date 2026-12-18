@@ -29,6 +29,9 @@ pub struct Store {
     /// what is on disk (mirror-down dropping a manifest, or storing one only
     /// if absent) cannot interleave with a push of the same generation.
     manifests: Mutex<()>,
+    /// The cluster this box is a member of (ADR-0021): of the paths retained
+    /// manifests list, the box keeps those it owns. Set once, before use.
+    pub cluster: Option<std::sync::Arc<crate::cluster::Cluster>>,
 }
 
 /// How far the boot scan got, for the probe listener to report.
@@ -132,6 +135,7 @@ impl Store {
             root,
             index: RwLock::new(HashMap::new()),
             manifests: Mutex::new(()),
+            cluster: None,
         };
         store.scan(progress)?;
         Ok(store)
@@ -585,6 +589,20 @@ impl Store {
                 Ok(None)
             }
         }
+    }
+
+    /// Whether the box keeps the paths the generation lists, whoever owns
+    /// them: outside a cluster, and for an unmirrored local-origin
+    /// generation, whose paths may exist nowhere else (ADR-0021).
+    pub fn keeps_all(&self, flake: &str, gen_id: &str) -> bool {
+        self.cluster.is_none()
+            || (self.is_local_origin(flake, gen_id) && !self.is_mirrored(flake, gen_id))
+    }
+
+    /// Whether the box keeps the listed path `hash`, given `keeps_all` of the
+    /// generation that lists it.
+    pub fn keeps(&self, all: bool, hash: &str) -> bool {
+        all || self.cluster.as_ref().is_none_or(|c| c.owns(hash))
     }
 
     /// Missing closure paths of a manifest (by narinfo presence in the index).

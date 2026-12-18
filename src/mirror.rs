@@ -160,9 +160,15 @@ impl Mirror<'_> {
             if !keep.contains(&format!("{flake}/{gen_id}")) {
                 continue;
             }
+            // In a cluster, only the paths this box owns: the other members
+            // fetch the rest from their owners on demand (ADR-0021).
+            let all = self.store.keeps_all(&flake, &gen_id);
             let mut unresolved = 0;
             for path in self.store.gaps(&m) {
                 let hash = store_hash_of(&path);
+                if !self.store.keeps(all, hash) {
+                    continue;
+                }
                 if misses.contains_key(hash) {
                     unresolved += 1;
                     continue;
@@ -689,6 +695,72 @@ References: \n"
         let swept = crate::gc::box_sweep(&store, SystemTime::now(), Duration::ZERO, false).unwrap();
         assert!(swept.deleted.is_empty(), "swept {:?}", swept.deleted);
         assert_eq!(m.down().unwrap().fetched_paths, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ADR-0021: a member mirrors down, and keeps, only the listed paths it
+    /// owns, bar those of an unmirrored local-origin generation.
+    #[test]
+    fn in_a_cluster_down_and_sweep_keep_owned_paths_only() {
+        let (sk, pk) = keypair();
+        let keys = [pk];
+        let dir = tmp();
+        let mut store = Store::open(&dir).unwrap();
+        let members = ["http://box-a".to_string(), "http://box-b".to_string()];
+        let cluster = crate::cluster::Cluster::new(&members, "http://box-a", 1).unwrap();
+        let remote = FakeRemote::default();
+
+        let mut paths = Vec::new();
+        let (mut owned, mut other) = (Vec::new(), Vec::new());
+        for c in ['a', 'b', 'c', 'd', 'f', 'g', 'h', 'i'] {
+            let (h, info, nar) = object(&sk, c, "pkg");
+            remote.insert(&format!("{h}.narinfo"), info.as_bytes());
+            remote.insert(&format!("nar/{h}.nar.xz"), &nar);
+            paths.push(format!("/nix/store/{h}-pkg"));
+            if cluster.owns(&h) {
+                owned.push(h);
+            } else {
+                other.push(h);
+            }
+        }
+        assert!(!owned.is_empty() && !other.is_empty());
+        store.cluster = Some(std::sync::Arc::new(cluster));
+        let listed: Vec<&str> = paths.iter().map(String::as_str).collect();
+        remote.insert(
+            "roots/znix/main-1-x.json",
+            &manifest("main-1-x", "main", &listed),
+        );
+
+        let m = mirror(&store, &remote, &keys);
+        let report = m.down().unwrap();
+        assert_eq!(report.fetched_paths, owned.len());
+        assert_eq!(report.gaps["znix"], 0, "unowned paths are no gaps");
+        assert!(owned.iter().all(|h| store.has(h)));
+        assert!(other.iter().all(|h| !store.has(h)));
+
+        // A path it does not own, taken from an owner on demand, is unlisted
+        // here: the sweep removes it past grace, the owned ones stay.
+        let (h, info, nar) = object(&sk, other[0].chars().next().unwrap(), "pkg");
+        store.put_nar(&format!("{h}.nar.xz"), &nar[..]).unwrap();
+        store
+            .put_narinfo(&NarInfo::parse(&info).unwrap(), info.as_bytes())
+            .unwrap();
+        let swept = crate::gc::box_sweep(&store, SystemTime::now(), Duration::ZERO, false).unwrap();
+        assert_eq!(
+            swept.deleted,
+            [format!("{h}.narinfo"), format!("nar/{h}.nar.xz")]
+        );
+        assert!(owned.iter().all(|h| store.has(h)));
+
+        // An unmirrored local push holds the only copy: all of its paths are
+        // kept and gap-filled, owned or not.
+        let local = format!("/nix/store/{}-pkg", other[1]);
+        push(&store, &manifest("local-1-x", "feature", &[&local]));
+        let report = m.down().unwrap();
+        assert_eq!(report.fetched_paths, 1);
+        assert!(store.has(&other[1]));
+        let swept = crate::gc::box_sweep(&store, SystemTime::now(), Duration::ZERO, false).unwrap();
+        assert!(swept.deleted.is_empty(), "swept {:?}", swept.deleted);
         let _ = std::fs::remove_dir_all(dir);
     }
 

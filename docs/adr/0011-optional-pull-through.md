@@ -14,6 +14,12 @@ no retained manifest lists is decided there. With `KASHA_UNLISTED_MAX_BYTES` set
 **Retention** paragraph describes is closed, with or without a remote cache; with it unset, the
 paragraph still holds.
 
+**Partly superseded by [ADR-0021](0021-box-cluster-with-path-owners.md)** — in a cluster,
+**Sources** gain the path's owners ranked ahead of the box, asked before the remote cache; a
+box that is owner 1 asks the remote and upstream caches directly. Towards peers, a box may
+answer an inconclusive lookup with a status other than `404`; towards Nix, "`404`, never
+`5xx`" still holds. A box outside a cluster is unchanged.
+
 Supersedes parts of ADR-0001 (eager bidirectional replica, not a pull-through proxy) and
 ADR-0008 (single Rust binary), listed below. The eager replica itself and ADR-0004 (box
 holds no signing key) survive unchanged. Issue: #65. Nix behaviour is cited from its source

@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Boxes on one network form a cluster that routes each path through its owners

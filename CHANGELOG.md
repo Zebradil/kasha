@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.1.0](https://github.com/Zebradil/kasha/compare/v1.0.0...v1.1.0) (2026-12-18)
+
+
+### Features
+
+* box cluster with path owners (ADR-0021) ([#238](https://github.com/Zebradil/kasha/issues/238)) ([d1c6387](https://github.com/Zebradil/kasha/commit/d1c63872cc65101e215d9eb7ecde691c0e53cdd5))
+
+
+### Performance
+
+* **mirror:** check a closure on the remote in parallel ([#232](https://github.com/Zebradil/kasha/issues/232)) ([bb7a59c](https://github.com/Zebradil/kasha/commit/bb7a59c095037d05ff5b13e84e9e62fb9b62d2dc))
+
+
+### Documentation
+
+* add ADR for box cluster path ownership ([#237](https://github.com/Zebradil/kasha/issues/237)) ([f78047f](https://github.com/Zebradil/kasha/commit/f78047f3c891b672ca3ff7f3ff4d684cf4478dc5))
+
 ## [1.0.0](https://github.com/Zebradil/kasha/compare/v0.24.4...v1.0.0) (2026-12-14)
 
 

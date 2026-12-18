@@ -5,6 +5,11 @@ missing path through from the remote cache or its upstream caches, as an optiona
 beside the eager replica. Eager bidirectional replication stands, and pull-through stays
 rejected as its replacement.
 
+**Partly superseded by [ADR-0021](0021-box-cluster-with-path-owners.md)** — in a cluster of
+boxes on one network, a box mirrors down only the listed paths it owns, plus every path of its
+unmirrored local-origin generations, and takes the rest from their owners on demand. A box
+outside a cluster still mirrors every generation.
+
 Each network (home, later work) has exactly one machine pulling from the cache and it
 retains what it already built, so a lazy pull-through box would still pay the full
 remote-cache latency on every first request — no different from reading the remote

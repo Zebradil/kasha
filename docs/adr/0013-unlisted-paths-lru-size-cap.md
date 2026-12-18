@@ -1,5 +1,10 @@
 # Paths no retained manifest lists are kept within a size cap, least recently used first
 
+**Partly superseded by [ADR-0021](0021-box-cluster-with-path-owners.md)** — in a cluster, a
+listed path the box does not own is unlisted too, except in an unmirrored local-origin
+generation, and bytes pulled from peers count as received for the size-cap pass. A box outside
+a cluster is unchanged.
+
 Partly supersedes ADR-0008 (box sweep: 24h grace window, no lock) and ADR-0011 (the retention
 gap it left for pulled-through paths). This is the rule ADR-0011 deferred. Generation retention
 knows only listed paths: where manifests exist the sweep deletes the rest a day after arrival,

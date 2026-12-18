@@ -87,11 +87,15 @@ the path's owners. Clustering is off by default and needs pull-through on (ADR-0
     the remaining owners or the remote and upstream caches.
   - *Inconclusive*: the peer answered but could not decide, because a source it would ask
     failed or is skipped for a cooldown (ADR-0016), or its lookup was turned away as `busy`
-    or `capped`. It answers with a status only peer requests get (the code is left to the
-    implementation). The member does not mark the peer down and does not remember a miss; it
-    goes on to the next owner, then to the remote and upstream caches.
-  - *Failed*: a transport error, a timeout or any other status. The member marks the peer
-    down for ADR-0016's cooldown and goes on as for an inconclusive answer.
+    or `capped`. It answers peer requests only with a status other than `404` and a kasha
+    response header that names the outcome (status code and header name are left to the
+    implementation). The header is what makes the answer inconclusive: a proxy or ingress in
+    front of a dead or restarting peer answers `502`, `503` or `504` by itself, and that must
+    read as failed, not inconclusive. The member does not mark the peer down and does not
+    remember a miss; it goes on to the next owner, then to the remote and upstream caches.
+  - *Failed*: a transport error, a timeout or any other answer, a `5xx` without the header
+    included. The member marks the peer down for ADR-0016's cooldown and goes on as for an
+    inconclusive answer.
 - **NAR from the peer that answered.** As in ADR-0011, the narinfo is answered first and the
   NAR is downloaded in the background from the source that answered, here the peer. The peer
   serves it from its store or joins its own fetch in flight.
@@ -219,4 +223,6 @@ Considered:
   logs, and a caching proxy would need `Vary`).
 - *Plain `5xx` for an inconclusive peer lookup* (rejected: the member would mark a healthy
   owner down, and with it every path the owner holds, because the owner's remote cache
-  blipped or its lookup slots were full).
+  blipped or its lookup slots were full); a status alone, of any code, for the same answer
+  (rejected: a proxy in front of a peer may send the same code for a dead peer, which would
+  then never be marked down).

@@ -160,9 +160,15 @@ impl Mirror<'_> {
             if !keep.contains(&format!("{flake}/{gen_id}")) {
                 continue;
             }
+            // In a cluster, only the paths this box owns: the other members
+            // fetch the rest from their owners on demand (ADR-0021).
+            let all = self.store.keeps_all(&flake, &gen_id);
             let mut unresolved = 0;
             for path in self.store.gaps(&m) {
                 let hash = store_hash_of(&path);
+                if !self.store.keeps(all, hash) {
+                    continue;
+                }
                 if misses.contains_key(hash) {
                     unresolved += 1;
                     continue;

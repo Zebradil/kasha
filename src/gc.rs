@@ -95,8 +95,9 @@ pub(crate) fn retained(
     Ok(Some(keep))
 }
 
-/// Store hashes the retained manifests list, with the number of those
-/// manifests; `None` when the store has no manifest at all.
+/// Store hashes the retained manifests list and the box keeps (in a
+/// cluster, those it owns), with the number of those manifests; `None` when
+/// the store has no manifest at all.
 pub(crate) fn marked(store: &Store, now: SystemTime) -> Result<Option<(usize, HashSet<String>)>> {
     // Two passes so only one closure is in memory at a time: retention needs
     // every manifest's header, marking only the retained closures.
@@ -110,7 +111,9 @@ pub(crate) fn marked(store: &Store, now: SystemTime) -> Result<Option<(usize, Ha
         if keep.contains(&format!("{flake}/{gen_id}"))
             && let Some(m) = store.load_manifest(path)?
         {
-            mark.extend(m.closure.iter().map(|p| store_hash_of(p).to_string()));
+            let all = store.keeps_all(flake, gen_id);
+            let hashes = m.closure.iter().map(|p| store_hash_of(p));
+            mark.extend(hashes.filter(|h| store.keeps(all, h)).map(str::to_string));
         }
     }
     Ok(Some((keep.len(), mark)))
@@ -412,6 +415,7 @@ pub fn maintain(app: &App, poll: Duration) {
         let pulled = app.pull.as_ref().map_or(0, |p| {
             p.stats.bytes_remote.load(Ordering::Relaxed)
                 + p.stats.bytes_upstream.load(Ordering::Relaxed)
+                + p.stats.bytes_peer.load(Ordering::Relaxed)
         });
         pulled + app.counters.bytes_ingested.load(Ordering::Relaxed)
     };

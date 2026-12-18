@@ -5,7 +5,7 @@
 //! text format). 404 on miss — the consumer's substituter list falls back to
 //! remote/upstream. With pull-through on (ADR-0011, `crate::pull`) a GET
 //! narinfo miss is first tried on the box's sources, and a GET for a NAR
-//! being fetched waits for it; HEAD always answers from the store alone.
+//! being fetched waits for it; a plain HEAD answers from the store alone.
 //!
 //! PUT (bearer or basic auth): same object paths. Every ingested narinfo must
 //! carry a signature from a trusted key or a content address that reproduces
@@ -23,7 +23,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 use crate::gc::Lru;
 use crate::manifest::Manifest;
 use crate::narinfo::{NarInfo, PubKey};
-use crate::pull::Pull;
+use crate::pull::{Answer, INCONCLUSIVE, PEER_HEADER, Pull};
 use crate::store::Store;
 
 /// Worker-reported sync state surfaced at /status.
@@ -436,11 +436,12 @@ fn respond<R: Read>(app: &App, req: Request, resp: Response<R>) -> bool {
     sent
 }
 
-/// Whether the query asks a narinfo `HEAD` to look the path up on the
-/// pull-through sources (`?lookup=1`, ADR-0018).
-fn lookup_requested(url: &str) -> bool {
+/// Whether the query holds `pair`: `lookup=1` asks a narinfo `HEAD` to look
+/// the path up on the pull-through sources (ADR-0018), `peer=1` marks a
+/// request from a peer (ADR-0021).
+fn query_has(url: &str, pair: &str) -> bool {
     url.split_once('?')
-        .is_some_and(|(_, query)| query.split('&').any(|pair| pair == "lookup=1"))
+        .is_some_and(|(_, query)| query.split('&').any(|p| p == pair))
 }
 
 fn text(code: u32, body: &str) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -552,14 +553,15 @@ fn respond_get(app: &App, req: Request, path: &str) {
     }
     let stored = || object_path(&app.store, path).filter(|p| p.is_file());
     let mut file = stored();
-    let mut pending = None;
+    let mut answer = None;
+    let peer = query_has(req.url(), "peer=1");
     if file.is_none()
         && let Some(pull) = &app.pull
     {
         match req.method() {
             Method::Get => {
                 if let Some(hash) = path.strip_suffix(".narinfo") {
-                    pending = pull.narinfo(hash);
+                    answer = Some(pull.narinfo(hash, peer));
                 } else if let Some(name) = path.strip_prefix("nar/") {
                     pull.join(name);
                     file = stored();
@@ -567,24 +569,35 @@ fn respond_get(app: &App, req: Request, path: &str) {
             }
             // A plain HEAD reports what the store holds; writers decide what
             // to upload by it (ADR-0011).
-            Method::Head if lookup_requested(req.url()) => {
+            Method::Head if query_has(req.url(), "lookup=1") => {
                 if let Some(hash) = path.strip_suffix(".narinfo") {
-                    pending = pull.lookup_only(hash);
+                    answer = Some(pull.lookup_only(hash, peer));
                 }
             }
             _ => {}
         }
     }
+    let found = matches!(answer, Some(Answer::Found(_)));
     if path.ends_with(".narinfo") {
-        bump(if file.is_some() || pending.is_some() {
+        bump(if file.is_some() || found {
             &app.counters.narinfo_hits
         } else {
             &app.counters.narinfo_misses
         });
     }
-    if let Some(narinfo) = pending {
-        respond(app, req, text(200, &narinfo));
-        return;
+    match answer {
+        Some(Answer::Found(narinfo)) => {
+            respond(app, req, text(200, &narinfo));
+            return;
+        }
+        // Nix may only ever see `404` for a miss (ADR-0011); a peer learns
+        // that the lookup decided nothing, so it goes on (ADR-0021).
+        Some(Answer::Inconclusive) if peer => {
+            let header = Header::from_bytes(PEER_HEADER, INCONCLUSIVE).unwrap();
+            respond(app, req, text(503, "inconclusive").with_header(header));
+            return;
+        }
+        _ => {}
     }
     // Only NAR bodies count as served bytes; narinfos are noise next to them.
     let nar = *req.method() == Method::Get && path.starts_with("nar/");
@@ -949,6 +962,7 @@ fn metrics(app: &App, o: &mut String) -> std::fmt::Result {
         for (labels, v) in [
             ("direction=\"pull\",source=\"remote\"", &p.bytes_remote),
             ("direction=\"pull\",source=\"upstream\"", &p.bytes_upstream),
+            ("direction=\"pull\",source=\"peer\"", &p.bytes_peer),
         ] {
             writeln!(o, "kasha_nar_bytes_total{{{labels}}} {}", n(v))?;
         }
@@ -969,6 +983,25 @@ fn metrics(app: &App, o: &mut String) -> std::fmt::Result {
             writeln!(
                 o,
                 "kasha_pull_through_lookups_total{{result=\"{result}\"}} {}",
+                n(v)
+            )?;
+        }
+        head(
+            o,
+            "kasha_pull_through_peer_lookups_total",
+            "counter",
+            "This box's narinfo requests to peers of its cluster, by result (found, miss: the peer had it from no source, inconclusive: the peer could not decide, failed: no answer, the peer is marked down, skipped: marked down, not asked).",
+        )?;
+        for (result, v) in [
+            ("found", &p.peer_found),
+            ("miss", &p.peer_miss),
+            ("inconclusive", &p.peer_inconclusive),
+            ("failed", &p.peer_failed),
+            ("skipped", &p.peer_skipped),
+        ] {
+            writeln!(
+                o,
+                "kasha_pull_through_peer_lookups_total{{result=\"{result}\"}} {}",
                 n(v)
             )?;
         }
@@ -1028,7 +1061,7 @@ fn metrics(app: &App, o: &mut String) -> std::fmt::Result {
             o,
             "kasha_pull_through_lookup_duration_seconds",
             "histogram",
-            "Narinfo lookups on a source, by source (remote: the remote cache, else the upstream's host), whatever the answer.",
+            "Narinfo lookups on a source, by source (remote: the remote cache, peer: any peer of the cluster, else the upstream's host), whatever the answer.",
         )?;
         for (source, h) in p.lookup_durations.lock().unwrap().iter() {
             h.write(
@@ -1364,12 +1397,12 @@ References: \n";
 
     #[test]
     fn lookup_is_requested_only_by_the_exact_pair() {
-        assert!(lookup_requested("/a.narinfo?lookup=1"));
-        assert!(lookup_requested("/a.narinfo?x=1&lookup=1"));
-        assert!(!lookup_requested("/a.narinfo"));
-        assert!(!lookup_requested("/a.narinfo?lookup=0"));
-        assert!(!lookup_requested("/a.narinfo?lookup"));
-        assert!(!lookup_requested("/lookup=1.narinfo"));
+        assert!(query_has("/a.narinfo?lookup=1", "lookup=1"));
+        assert!(query_has("/a.narinfo?x=1&lookup=1", "lookup=1"));
+        assert!(!query_has("/a.narinfo", "lookup=1"));
+        assert!(!query_has("/a.narinfo?lookup=0", "lookup=1"));
+        assert!(!query_has("/a.narinfo?lookup", "lookup=1"));
+        assert!(!query_has("/lookup=1.narinfo", "lookup=1"));
     }
 
     #[test]

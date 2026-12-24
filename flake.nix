@@ -211,7 +211,7 @@
                 ];
               }
               ''
-                actionlint -config-file ${./.github/actionlint.yaml} -color ${./.github/workflows}/*.yml
+                actionlint -color ${./.github/workflows}/*.yml
                 touch $out
               '';
         }

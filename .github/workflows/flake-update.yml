@@ -37,7 +37,7 @@ jobs:
     with:
       # Schedule and dispatch only, so no fork can reach the self-hosted runner. The diff builds
       # go to daddy's store through the pod's NIX_CI_STORE.
-      runs-on: homelab
+      runs-on: ${{ vars.HOMELAB_RUNNER }}
       octo-sts-domain: sts.zebradil.dev
       auto-merge: true
       diff-targets: |
